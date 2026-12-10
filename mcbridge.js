@@ -1,0 +1,263 @@
+/* mcbridge · AOH 插件 ↔ NeoForge Java 模组本地桥接
+ *
+ * 这个插件只通过 HTTP/JSON 调用 Java 模组内嵌的桥接服务，不修改宿主 index.html。
+ * 默认连接本机：http://127.0.0.1:25580；局域网或 Token 在 mcbridge_config 工具中配置。
+ */
+
+const DEFAULTS = {
+  baseUrl: 'http://127.0.0.1:25580',
+  token: '',
+  timeoutMs: 5000
+};
+
+const CONFIG_PATH = '/mcbridge/config.json';
+const bridgeCfg = {
+  baseUrl: DEFAULTS.baseUrl,
+  token: DEFAULTS.token,
+  timeoutMs: DEFAULTS.timeoutMs
+};
+
+function clampTimeout(value) {
+  return Math.max(500, Math.min(120000, Number(value) || DEFAULTS.timeoutMs));
+}
+
+function bridgeConfig() {
+  return {
+    baseUrl: String(bridgeCfg.baseUrl || DEFAULTS.baseUrl).replace(/\/+$/, ''),
+    token: String(bridgeCfg.token || ''),
+    timeoutMs: clampTimeout(bridgeCfg.timeoutMs)
+  };
+}
+
+async function loadStoredConfig() {
+  try {
+    const raw = AgentAPI.VFS && await AgentAPI.VFS.getContent(CONFIG_PATH);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed.baseUrl) bridgeCfg.baseUrl = String(parsed.baseUrl);
+    if (parsed.token != null) bridgeCfg.token = String(parsed.token);
+    if (parsed.timeoutMs != null) bridgeCfg.timeoutMs = clampTimeout(parsed.timeoutMs);
+  } catch (e) {
+    // 配置损坏或 VFS 不可用时保留默认值。
+  }
+}
+
+async function persistConfig(ctx) {
+  const vfs = (ctx && ctx.VFS) || AgentAPI.VFS;
+  if (vfs && typeof vfs.writeFile === 'function') {
+    await vfs.writeFile(CONFIG_PATH, JSON.stringify(bridgeCfg, null, 2));
+  }
+}
+
+loadStoredConfig();
+
+function authHeaders(c) {
+  const headers = { Accept: 'application/json' };
+  if (c.token) {
+    headers.Authorization = 'Bearer ' + c.token;
+  }
+  return headers;
+}
+
+async function readError(resp) {
+  const contentType = resp.headers.get('content-type') || '';
+  if (contentType.includes('json')) {
+    try {
+      const body = await resp.json();
+      return body.error || ('HTTP ' + resp.status);
+    } catch (e) {
+      // Fall through to plain HTTP status.
+    }
+  }
+  return 'HTTP ' + resp.status;
+}
+
+function normalizeArgs(args) {
+  const value = args && args.args;
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return value;
+  }
+  return {};
+}
+
+async function bridgeFetch(method, path, body, unavailableAsResult) {
+  const c = bridgeConfig();
+  const headers = authHeaders(c);
+  let payload;
+
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    payload = JSON.stringify(body);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), c.timeoutMs);
+  let resp;
+  try {
+    resp = await fetch(c.baseUrl + path, {
+      method: method,
+      headers: headers,
+      body: payload,
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!resp.ok) {
+    if (unavailableAsResult && resp.status === 501) {
+      try {
+        return await resp.json();
+      } catch (e) {
+        return { available: false, status: 501 };
+      }
+    }
+    throw new Error(await readError(resp));
+  }
+
+  if (path === '/screenshot') {
+    const blob = await resp.blob();
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error || new Error('截图读取失败'));
+      reader.readAsDataURL(blob);
+    });
+    return {
+      available: true,
+      contentType: resp.headers.get('content-type') || 'image/png',
+      size: blob.size,
+      dataUrl: dataUrl
+    };
+  }
+
+  return await resp.json();
+}
+
+AgentAPI.defineTool('mcbridge_health', {
+  description: '检查 Java 桥接模组是否在线、HTTP 端口是否可访问。用户询问 MC 模组连接状态时先用。',
+  parameters: { type: 'object', properties: {} }
+}, async () => {
+  return await bridgeFetch('GET', '/health');
+});
+
+AgentAPI.defineTool('mcbridge_info', {
+  description: '读取 Java 桥接端信息：客户端/服务端、可用状态、监听模式、端口和工具清单。',
+  parameters: { type: 'object', properties: {} }
+}, async () => {
+  return await bridgeFetch('GET', '/info');
+});
+
+AgentAPI.defineTool('mcbridge_state', {
+  description: '读取游戏状态快照：玩家位置、生命、饥饿、维度、背包、准星目标等；客户端与服务端返回字段不同。',
+  parameters: { type: 'object', properties: {} }
+}, async () => {
+  return await bridgeFetch('GET', '/state');
+});
+
+AgentAPI.defineTool('mcbridge_players', {
+  description: '读取当前在线或客户端可见玩家列表。',
+  parameters: { type: 'object', properties: {} }
+}, async () => {
+  return await bridgeFetch('GET', '/players');
+});
+
+AgentAPI.defineTool('mcbridge_screenshot', {
+  description: '获取客户端 PNG 截图。服务端没有帧缓冲时模组返回不可用；截图 Base64 会尽量写入 VFS，避免把大图塞进模型上下文。',
+  parameters: { type: 'object', properties: {} }
+}, async (args, ctx) => {
+  const shot = await bridgeFetch('GET', '/screenshot', undefined, true);
+  if (shot.ok === false || !shot.available) {
+    return { available: false, reason: shot.error || 'Screenshot is not available on this side.' };
+  }
+
+  const dataUrl = String(shot.dataUrl || '');
+  const base64 = dataUrl.split(',')[1] || '';
+  const vfs = ctx && ctx.VFS;
+
+  if (base64 && vfs && typeof vfs.writeFile === 'function') {
+    const stamp = new Date().toISOString().replace(/[^0-9]/g, '');
+    const path = '/mcbridge/screenshot-' + stamp + '.b64';
+    await vfs.writeFile(path, base64);
+    return {
+      saved: path,
+      size: shot.size,
+      contentType: shot.contentType,
+      note: 'Base64 PNG 已写入 VFS，需解码为 .png；dataUrl 未回传模型以节省上下文。'
+    };
+  }
+
+  return {
+    size: shot.size,
+    contentType: shot.contentType,
+    dataUrl: dataUrl.slice(0, 4096),
+    truncated: dataUrl.length > 4096
+  };
+});
+
+AgentAPI.defineTool('mcbridge_action', {
+  description: '调用 Java 模组桥接动作。客户端动作：chat、command、look、jump、attack、use、hotbar_slot、nearby_entities、block_at；服务端动作：command、say、nearby_entities、block_at。',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        description: '动作名，如 chat、command、look、jump、attack、use、hotbar_slot、nearby_entities、block_at'
+      },
+      args: {
+        type: 'object',
+        description: '动作参数对象，按动作名传入；例如 {"message":"hello"} 或 {"slot":2}'
+      }
+    },
+    required: ['action']
+  }
+}, async (args) => {
+  const action = String((args && args.action) || '').trim();
+  if (!action) {
+    throw new Error('action 不能为空');
+  }
+  return await bridgeFetch('POST', '/action', { action: action, args: normalizeArgs(args) });
+});
+
+AgentAPI.defineTool('mcbridge_config', {
+  description: '读取或保存 Java 桥接模组的本地端点地址、Bearer Token 与请求超时。返回结果不显示 Token 原文。',
+  parameters: {
+    type: 'object',
+    properties: {
+      url: {
+        type: 'string',
+        description: '桥接 HTTP 地址，如 http://127.0.0.1:25580 或 http://192.168.1.10:25580'
+      },
+      token: {
+        type: 'string',
+        description: 'Bearer Token；传入空字符串表示清空。不提供此字段时不修改。'
+      },
+      timeout_ms: {
+        type: 'number',
+        description: '请求超时毫秒，默认 5000，范围 500~120000'
+      }
+    }
+  }
+}, async (args, ctx) => {
+  if (args && args.url != null) {
+    bridgeCfg.baseUrl = String(args.url).trim().replace(/\/+$/, '') || DEFAULTS.baseUrl;
+  }
+  if (args && args.token != null) {
+    bridgeCfg.token = String(args.token);
+  }
+  if (args && args.timeout_ms != null) {
+    bridgeCfg.timeoutMs = clampTimeout(args.timeout_ms);
+  }
+
+  await persistConfig(ctx);
+
+  const current = bridgeConfig();
+  return {
+    baseUrl: current.baseUrl,
+    tokenConfigured: !!current.token,
+    timeoutMs: current.timeoutMs,
+    configPath: CONFIG_PATH
+  };
+});
+
+AgentAPI.toast('mcbridge 插件已加载：已注册 Java 模组桥接工具');

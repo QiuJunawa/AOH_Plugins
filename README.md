@@ -19,6 +19,22 @@ Agent-On-HTML（单文件 AI Agent）的第三方插件库。
 
 \*若想访问旧版插件开发文档，请见[develop.md](develop.md)
 
+## mcbridge 桥接说明
+
+`mcbridge` 是 AOH JS 插件与 NeoForge Java 模组之间的本地桥接：插件只通过 `fetch` 访问模组内嵌 HTTP/JSON 服务，不修改宿主页面，也不直接操作游戏内存。
+
+默认端点 `http://127.0.0.1:25580`；配置存在插件私有 VFS 文件 `/mcbridge/config.json`，不写入宿主 `cfg`，也不需要修改 `index.html`。若模组运行在另一台局域网机器上，先调用 `mcbridge_config` 填写地址与 Token。
+
+| 工具 | 作用 |
+|---|---|
+| `mcbridge_health` | 检查模组桥接服务是否在线 |
+| `mcbridge_info` | 读取客户端/服务端、监听模式与可用工具清单 |
+| `mcbridge_state` | 读取玩家位置、生命、饥饿、维度、背包等状态快照 |
+| `mcbridge_players` | 读取在线或可见玩家列表 |
+| `mcbridge_screenshot` | 获取客户端 PNG 截图；Base64 尽量写入 VFS |
+| `mcbridge_action` | 调用聊天、命令、视角、跳跃、攻击、使用物品、快捷栏、实体/方块查询等动作 |
+| `mcbridge_config` | 配置端点、Token、超时；返回结果不显示 Token 原文 |
+
 ## 投稿规范
 
 - 插件是单个 `.js` 文件，放在仓库根目录。

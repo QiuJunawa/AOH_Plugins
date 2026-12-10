@@ -43,6 +43,17 @@
       "file": "claw-mode.js",
       "tools": ["claw_status", "claw_dispatch"],
       "homepage": "https://github.com/qiujunawa/AOH_Plugins#claw-mode"
+    },
+    {
+      "id": "mcbridge",
+      "name": "MC Bridge 桥接",
+      "version": "0.1.0",
+      "description": "通过本地 HTTP/JSON 调用 NeoForge Java 模组桥接：状态、玩家、截图与动作工具。",
+      "author": "qiujunawa",
+      "tags": ["minecraft", "neoforge", "bridge"],
+      "file": "mcbridge.js",
+      "tools": ["mcbridge_health", "mcbridge_info", "mcbridge_state", "mcbridge_players", "mcbridge_screenshot", "mcbridge_action", "mcbridge_config"],
+      "homepage": "https://github.com/qiujunawa/AOH_Plugins#mcbridge"
     }
   ]
 }
