@@ -21,7 +21,7 @@ Agent-On-HTML（单文件 AI Agent）的第三方插件库。
 
 ## mcbridge 桥接说明
 
-`mcbridge` 是 AOH JS 插件与 NeoForge Java 模组之间的本地桥接：插件只通过 `fetch` 访问模组内嵌 HTTP/JSON 服务，不修改宿主页面，也不直接操作游戏内存。
+`mcbridge` 是 AOH JS 插件与 NeoForge Java 模组之间的本地桥接：插件只通过 `fetch` 访问模组内嵌 HTTP/JSON 服务，不修改宿主页面，也不直接操作游戏内存。模组源码仓库：[`QiuJunawa/mcbridge-neoforge`](https://github.com/QiuJunawa/mcbridge-neoforge)。
 
 默认端点 `http://127.0.0.1:25580`；配置存在插件私有 VFS 文件 `/mcbridge/config.json`，不写入宿主 `cfg`，也不需要修改 `index.html`。若模组运行在另一台局域网机器上，先调用 `mcbridge_config` 填写地址与 Token。
 

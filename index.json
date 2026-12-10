@@ -53,7 +53,7 @@
       "tags": ["minecraft", "neoforge", "bridge"],
       "file": "mcbridge.js",
       "tools": ["mcbridge_health", "mcbridge_info", "mcbridge_state", "mcbridge_players", "mcbridge_screenshot", "mcbridge_action", "mcbridge_config"],
-      "homepage": "https://github.com/qiujunawa/AOH_Plugins#mcbridge"
+      "homepage": "https://github.com/QiuJunawa/mcbridge-neoforge"
     }
   ]
 }
