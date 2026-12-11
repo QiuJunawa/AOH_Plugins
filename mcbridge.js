@@ -148,6 +148,13 @@ AgentAPI.defineTool('mcbridge_info', {
   return await bridgeFetch('GET', '/info');
 });
 
+AgentAPI.defineTool('mcbridge_plugins', {
+  description: '读取 Java 模组已登记的插件身份清单；响应不包含 Token 原文。',
+  parameters: { type: 'object', properties: {} }
+}, async () => {
+  return await bridgeFetch('GET', '/plugins');
+});
+
 AgentAPI.defineTool('mcbridge_state', {
   description: '读取游戏状态快照：玩家位置、生命、饥饿、维度、背包、准星目标等；客户端与服务端返回字段不同。',
   parameters: { type: 'object', properties: {} }
@@ -217,6 +224,38 @@ AgentAPI.defineTool('mcbridge_action', {
     throw new Error('action 不能为空');
   }
   return await bridgeFetch('POST', '/action', { action: action, args: normalizeArgs(args) });
+});
+
+AgentAPI.defineTool('mcbridge_register', {
+  description: '在 Java 模组中登记或更新 AOH 插件身份、独立 Token 与动作能力清单。响应不回显 Token 原文。',
+  parameters: {
+    type: 'object',
+    properties: {
+      id: { type: 'string', description: '插件稳定标识，如 aoh-mcbridge' },
+      name: { type: 'string', description: '插件显示名称' },
+      token: { type: 'string', description: '插件独立 Bearer Token；留空则不更新现有 Token' },
+      trusted: { type: 'boolean', description: '是否标记为可信插件' },
+      capabilities: { type: 'array', items: { type: 'string' }, description: '允许调用的动作名清单' },
+      note: { type: 'string', description: '备注信息' }
+    },
+    required: ['id']
+  }
+}, async (args) => {
+  const id = String((args && args.id) || '').trim();
+  if (!id) {
+    throw new Error('插件 id 不能为空');
+  }
+  const capabilities = Array.isArray(args && args.capabilities)
+    ? args.capabilities.map(item => String(item))
+    : [];
+  return await bridgeFetch('POST', '/plugins/register', {
+    id: id,
+    name: String((args && args.name) || id),
+    token: String((args && args.token) || ''),
+    trusted: !!(args && args.trusted),
+    capabilities: capabilities,
+    note: String((args && args.note) || '')
+  });
 });
 
 AgentAPI.defineTool('mcbridge_config', {

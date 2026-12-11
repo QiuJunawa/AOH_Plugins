@@ -31,6 +31,8 @@ Agent-On-HTML（单文件 AI Agent）的第三方插件库。
 | `mcbridge_info` | 读取客户端/服务端、监听模式与可用工具清单 |
 | `mcbridge_state` | 读取玩家位置、生命、饥饿、维度、背包等状态快照 |
 | `mcbridge_players` | 读取在线或可见玩家列表 |
+| `mcbridge_plugins` | 读取模组已登记的插件身份清单 |
+| `mcbridge_register` | 登记或更新 AOH 插件身份、独立 Token 与动作能力清单 |
 | `mcbridge_screenshot` | 获取客户端 PNG 截图；Base64 尽量写入 VFS |
 | `mcbridge_action` | 调用聊天、命令、视角、跳跃、攻击、使用物品、快捷栏、实体/方块查询等动作 |
 | `mcbridge_config` | 配置端点、Token、超时；返回结果不显示 Token 原文 |
