@@ -52,7 +52,7 @@
       "author": "qiujunawa",
       "tags": ["minecraft", "neoforge", "bridge"],
       "file": "mcbridge.js",
-      "tools": ["mcbridge_health", "mcbridge_info", "mcbridge_state", "mcbridge_players", "mcbridge_plugins", "mcbridge_screenshot", "mcbridge_action", "mcbridge_register", "mcbridge_config"],
+      "tools": ["mcbridge_health", "mcbridge_info", "mcbridge_state", "mcbridge_players", "mcbridge_plugins", "mcbridge_screenshot", "mcbridge_action", "mcbridge_register", "mcbridge_config", "mcbridge_agent_status", "mcbridge_sync_credential"],
       "homepage": "https://github.com/QiuJunawa/mcbridge-neoforge"
     }
   ]

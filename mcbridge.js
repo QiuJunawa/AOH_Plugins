@@ -258,6 +258,35 @@ AgentAPI.defineTool('mcbridge_register', {
   });
 });
 
+AgentAPI.defineTool('mcbridge_agent_status', {
+  description: '读取游戏内 Agent 的运行状态、模型来源、消息/工具计数与当前 FS/CMD 模式；响应不包含 API Key。',
+  parameters: { type: 'object', properties: {} }
+}, async () => {
+  return await bridgeFetch('GET', '/agent/status');
+});
+
+AgentAPI.defineTool('mcbridge_sync_credential', {
+  description: '把 AOH 当前激活的 LLM 预设推送到 mcbridge 模组，供游戏内 /ai Agent 使用；响应不回传 Key 原文。',
+  parameters: {
+    type: 'object',
+    properties: {
+      baseUrl: { type: 'string', description: '可选覆盖 API Base URL；不传则使用当前 AOH 预设。' },
+      apiKey: { type: 'string', description: '可选覆盖 API Key；不传则使用当前 AOH 预设。' },
+      model: { type: 'string', description: '可选覆盖模型名；不传则使用当前 AOH 预设。' },
+      temperature: { type: 'number', description: '可选覆盖采样温度。' }
+    }
+  }
+}, async (args, ctx) => {
+  const cfg = (ctx && ctx.cfg) || {};
+  const body = {
+    baseUrl: String((args && args.baseUrl) || cfg.baseUrl || '').trim(),
+    apiKey: String((args && args.apiKey) != null ? args.apiKey : cfg.apiKey || ''),
+    model: String((args && args.model) || cfg.model || '').trim(),
+    temperature: Number((args && args.temperature != null) ? args.temperature : (cfg.temperature ?? 0.3))
+  };
+  return await bridgeFetch('POST', '/ai/credential', body);
+});
+
 AgentAPI.defineTool('mcbridge_config', {
   description: '读取或保存 Java 桥接模组的本地端点地址、Bearer Token 与请求超时。返回结果不显示 Token 原文。',
   parameters: {
