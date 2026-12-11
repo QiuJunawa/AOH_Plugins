@@ -17,6 +17,13 @@ const bridgeCfg = {
   timeoutMs: DEFAULTS.timeoutMs
 };
 
+const urlParams = new URLSearchParams(location.search);
+const environment = {
+  inGame: urlParams.get('mcbridge') === '1',
+  realHost: urlParams.get('real_host') === '1',
+  snapshot: null
+};
+
 function clampTimeout(value) {
   return Math.max(500, Math.min(120000, Number(value) || DEFAULTS.timeoutMs));
 }
@@ -80,6 +87,10 @@ function normalizeArgs(args) {
   return {};
 }
 
+function toolArgs(args) {
+  return args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+}
+
 async function bridgeFetch(method, path, body, unavailableAsResult) {
   const c = bridgeConfig();
   const headers = authHeaders(c);
@@ -133,6 +144,91 @@ async function bridgeFetch(method, path, body, unavailableAsResult) {
 
   return await resp.json();
 }
+
+const HOST_TOOLS = [
+  ['mcbridge_host_list_files', 'list_files', '列出 Agent 工作区一级文件与目录。', {
+    path: { type: 'string', description: '工作区相对路径；默认根目录。' }
+  }, []],
+  ['mcbridge_host_read_file', 'read_file', '读取工作区内 UTF-8 文本文件，可按行偏移和行数截取。', {
+    path: { type: 'string', description: '文件路径。' },
+    offset: { type: 'integer', description: '1 起始行号；默认 1。' },
+    limit: { type: 'integer', description: '最大行数；默认 200。' }
+  }, ['path']],
+  ['mcbridge_host_write_file', 'write_file', '创建或覆盖工作区内 UTF-8 文本文件。', {
+    path: { type: 'string', description: '文件路径。' },
+    content: { type: 'string', description: '完整文件内容。' }
+  }, ['path', 'content']],
+  ['mcbridge_host_append_file', 'append_file', '向工作区内现有文件追加 UTF-8 文本。', {
+    path: { type: 'string', description: '文件路径。' },
+    content: { type: 'string', description: '追加文本。' }
+  }, ['path', 'content']],
+  ['mcbridge_host_edit_file', 'edit_file', '在工作区文本文件中替换第一处精确字面量。', {
+    path: { type: 'string', description: '文件路径。' },
+    old: { type: 'string', description: '待替换的精确文本。' },
+    new: { type: 'string', description: '替换文本。' }
+  }, ['path', 'old', 'new']],
+  ['mcbridge_host_create_dir', 'create_dir', '创建目录及缺失的父目录。', {
+    path: { type: 'string', description: '目录路径。' }
+  }, ['path']],
+  ['mcbridge_host_move_path', 'move_path', '在允许路径内移动或重命名文件/目录。', {
+    from: { type: 'string', description: '源路径。' },
+    to: { type: 'string', description: '目标路径。' }
+  }, ['from', 'to']],
+  ['mcbridge_host_delete_path', 'delete_path', '删除文件或目录；目录递归删除。', {
+    path: { type: 'string', description: '待删除路径。' }
+  }, ['path']],
+  ['mcbridge_host_search_files', 'search_files', '按文件名子串和可选内容子串搜索工作区文件。', {
+    name: { type: 'string', description: '文件名子串；可选。' },
+    content: { type: 'string', description: '区分大小写的内容子串；可选。' },
+    limit: { type: 'integer', description: '最大结果数；默认 50。' }
+  }, []],
+  ['mcbridge_host_run_cmd', 'run_cmd', '运行 Windows CMD 命令并捕获输出；受模组 CMD 策略、超时和输出截断约束。', {
+    command: { type: 'string', description: 'CMD 命令文本。' },
+    cwd: { type: 'string', description: '可选工作目录。' },
+    timeout_sec: { type: 'integer', description: '可选超时秒数；默认 30，上限 120。' }
+  }, ['command']]
+];
+
+function registerHostTools(snapshot) {
+  if (!snapshot || !snapshot.realHost) return;
+  for (const [toolName, modTool, description, properties, required] of HOST_TOOLS) {
+    AgentAPI.defineTool(toolName, {
+      description: description,
+      parameters: { type: 'object', properties: properties, required: required }
+    }, async (args) => {
+      const response = await bridgeFetch('POST', '/agent/tool', {
+        tool: modTool,
+        args: toolArgs(args)
+      });
+      return response.result;
+    });
+  }
+}
+
+async function refreshEnvironment() {
+  const layout = urlParams.get('layout') || 'panel';
+  try {
+    const snapshot = await bridgeFetch('GET', '/agent/environment?layout=' + encodeURIComponent(layout));
+    environment.snapshot = snapshot;
+    environment.realHost = environment.realHost && !!snapshot.realHost;
+  } catch (e) {
+    environment.snapshot = { realHost: false, error: String(e) };
+    environment.realHost = false;
+    return;
+  }
+
+  if (!environment.realHost) return;
+  const markerKey = 'mcbridge:hostToolsLoaded';
+  const alreadyReloaded = localStorage.getItem(markerKey) === '1';
+  if (!alreadyReloaded && typeof AgentAPI.reloadPlugin === 'function') {
+    localStorage.setItem(markerKey, '1');
+    await AgentAPI.reloadPlugin();
+    return;
+  }
+  registerHostTools(environment.snapshot);
+}
+
+refreshEnvironment();
 
 AgentAPI.defineTool('mcbridge_health', {
   description: '检查 Java 桥接模组是否在线、HTTP 端口是否可访问。用户询问 MC 模组连接状态时先用。',

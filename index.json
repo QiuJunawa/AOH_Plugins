@@ -47,12 +47,12 @@
     {
       "id": "mcbridge",
       "name": "MC Bridge 桥接",
-      "version": "0.1.0",
-      "description": "通过本地 HTTP/JSON 调用 NeoForge Java 模组桥接：状态、玩家、截图与动作工具。",
+      "version": "0.2.0",
+      "description": "通过本地 HTTP/JSON 调用 NeoForge Java 模组桥接：游戏状态、玩家、截图、动作，以及内嵌环境下的本机文件/CMD 工具。",
       "author": "qiujunawa",
-      "tags": ["minecraft", "neoforge", "bridge"],
+      "tags": ["minecraft", "neoforge", "bridge", "agent"],
       "file": "mcbridge.js",
-      "tools": ["mcbridge_health", "mcbridge_info", "mcbridge_state", "mcbridge_players", "mcbridge_plugins", "mcbridge_screenshot", "mcbridge_action", "mcbridge_register", "mcbridge_config", "mcbridge_agent_status", "mcbridge_sync_credential"],
+      "tools": ["mcbridge_health", "mcbridge_info", "mcbridge_state", "mcbridge_players", "mcbridge_plugins", "mcbridge_screenshot", "mcbridge_action", "mcbridge_register", "mcbridge_config", "mcbridge_agent_status", "mcbridge_sync_credential", "mcbridge_host_list_files", "mcbridge_host_read_file", "mcbridge_host_write_file", "mcbridge_host_append_file", "mcbridge_host_edit_file", "mcbridge_host_create_dir", "mcbridge_host_move_path", "mcbridge_host_delete_path", "mcbridge_host_search_files", "mcbridge_host_run_cmd"],
       "homepage": "https://github.com/QiuJunawa/mcbridge-neoforge"
     }
   ]

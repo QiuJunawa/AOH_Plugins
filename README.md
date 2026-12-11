@@ -25,6 +25,8 @@ Agent-On-HTML（单文件 AI Agent）的第三方插件库。
 
 默认端点 `http://127.0.0.1:25580`；配置存在插件私有 VFS 文件 `/mcbridge/config.json`，不写入宿主 `cfg`，也不需要修改 `index.html`。若模组运行在另一台局域网机器上，先调用 `mcbridge_config` 填写地址与 Token。
 
+模组内嵌浏览器打开页面时会携带 `mcbridge=1&real_host=1&side=client&layout=...&session=...`。插件先请求 `/agent/environment` 握手；确认内嵌真机环境后重载一次插件以刷新工具清单。本机文件/CMD 工具沿用模组的工作区、FS 模式、CMD 白名单/黑名单、超时与输出截断策略。
+
 | 工具 | 作用 |
 |---|---|
 | `mcbridge_health` | 检查模组桥接服务是否在线 |
@@ -38,6 +40,16 @@ Agent-On-HTML（单文件 AI Agent）的第三方插件库。
 | `mcbridge_config` | 配置端点、Token、超时；返回结果不显示 Token 原文 |
 | `mcbridge_agent_status` | 读取游戏内 Agent 运行状态、模型来源与当前 FS/CMD 模式；不返回 Key 原文 |
 | `mcbridge_sync_credential` | 把当前 AOH 预设推送到模组，供游戏内 `/ai` Agent 使用；响应不回传 Key |
+| `mcbridge_host_list_files` | 列出 Agent 工作区一级文件与目录 |
+| `mcbridge_host_read_file` | 读取工作区 UTF-8 文本文件，支持行偏移和行数限制 |
+| `mcbridge_host_write_file` | 创建或覆盖工作区文本文件 |
+| `mcbridge_host_append_file` | 向工作区文件追加文本 |
+| `mcbridge_host_edit_file` | 替换文件中第一处精确字面量 |
+| `mcbridge_host_create_dir` | 创建目录及父目录 |
+| `mcbridge_host_move_path` | 移动或重命名文件/目录 |
+| `mcbridge_host_delete_path` | 删除文件或递归删除目录 |
+| `mcbridge_host_search_files` | 按文件名/内容子串搜索工作区文件 |
+| `mcbridge_host_run_cmd` | 运行 Windows CMD 命令，受模组策略、超时和输出截断约束 |
 
 ## 投稿规范
 
