@@ -14,7 +14,12 @@ const CONFIG_PATH = '/mcbridge/config.json';
 const bridgeCfg = {
   baseUrl: DEFAULTS.baseUrl,
   token: DEFAULTS.token,
-  timeoutMs: DEFAULTS.timeoutMs
+  timeoutMs: DEFAULTS.timeoutMs,
+  pairId: '',
+  nonce: '',
+  hint: '',
+  sessionToken: '',
+  pairedAt: ''
 };
 
 const runtime = (AgentAPI && AgentAPI.runtime) || {};
@@ -32,6 +37,9 @@ const environment = {
   modVersion: pickRuntime('modVersion', 'mod_version'),
   layout: pickRuntime('layout', 'layout') || 'panel',
   session: pickRuntime('session', 'session'),
+  pair: pickRuntime('pair', 'pair'),
+  hint: pickRuntime('hint', 'hint'),
+  bridge: pickRuntime('bridge', 'bridge'),
   snapshot: null
 };
 
@@ -39,22 +47,34 @@ function clampTimeout(value) {
   return Math.max(500, Math.min(120000, Number(value) || DEFAULTS.timeoutMs));
 }
 
+function normalizeBaseUrl(raw) {
+  let value = String(raw || DEFAULTS.baseUrl).trim();
+  if (value && !/^https?:\/\//i.test(value)) value = 'http://' + value;
+  return value.replace(/\/+$/, '');
+}
+
 function bridgeConfig() {
   return {
-    baseUrl: String(bridgeCfg.baseUrl || DEFAULTS.baseUrl).replace(/\/+$/, ''),
+    baseUrl: normalizeBaseUrl(bridgeCfg.baseUrl || DEFAULTS.baseUrl),
     token: String(bridgeCfg.token || ''),
+    sessionToken: String(bridgeCfg.sessionToken || ''),
     timeoutMs: clampTimeout(bridgeCfg.timeoutMs)
   };
 }
 
 async function loadStoredConfig() {
   try {
-    const raw = AgentAPI.VFS && await AgentAPI.VFS.getContent(CONFIG_PATH);
+    const raw = AgentAPI.VFS && await AgentAPI.VFS.read(CONFIG_PATH);
     if (!raw) return;
     const parsed = JSON.parse(raw);
     if (parsed.baseUrl) bridgeCfg.baseUrl = String(parsed.baseUrl);
     if (parsed.token != null) bridgeCfg.token = String(parsed.token);
     if (parsed.timeoutMs != null) bridgeCfg.timeoutMs = clampTimeout(parsed.timeoutMs);
+    if (parsed.pairId != null) bridgeCfg.pairId = String(parsed.pairId);
+    if (parsed.nonce != null) bridgeCfg.nonce = String(parsed.nonce);
+    if (parsed.hint != null) bridgeCfg.hint = String(parsed.hint);
+    if (parsed.sessionToken != null) bridgeCfg.sessionToken = String(parsed.sessionToken);
+    if (parsed.pairedAt != null) bridgeCfg.pairedAt = String(parsed.pairedAt);
   } catch (e) {
     // 配置损坏或 VFS 不可用时保留默认值。
   }
@@ -62,16 +82,89 @@ async function loadStoredConfig() {
 
 async function persistConfig(ctx) {
   const vfs = (ctx && ctx.VFS) || AgentAPI.VFS;
-  if (vfs && typeof vfs.writeFile === 'function') {
-    await vfs.writeFile(CONFIG_PATH, JSON.stringify(bridgeCfg, null, 2));
+  if (vfs && typeof vfs.write === 'function') {
+    await vfs.write(CONFIG_PATH, JSON.stringify(bridgeCfg, null, 2));
   }
 }
 
+const REQUESTED_CAPABILITIES = [
+  'host_fs', 'host_cmd',
+  'state', 'players', 'nearby_entities', 'block_at',
+  'chat', 'command', 'look', 'jump', 'attack', 'use', 'hotbar_slot'
+];
+
+function activeProfile() {
+  const cfgData = (AgentAPI.cfg && AgentAPI.cfg.data) || {};
+  return {
+    baseUrl: String(cfgData.baseUrl || '').trim(),
+    apiKey: String(cfgData.apiKey || '').trim(),
+    model: String(cfgData.model || '').trim(),
+    temperature: Number(cfgData.temperature != null ? cfgData.temperature : 0.3)
+  };
+}
+
+async function startPairing() {
+  if (!bridgeCfg.pairId) {
+    const started = await bridgeFetch('POST', '/auth/start', {
+      id: 'aoh-mcbridge',
+      name: 'AOH mcbridge',
+      capabilities: REQUESTED_CAPABILITIES
+    });
+    bridgeCfg.pairId = String(started.pairId || '');
+    bridgeCfg.nonce = String(started.nonce || '');
+    if (started.expiresAt) bridgeCfg.hint = String(started.expiresAt);
+    await persistConfig();
+  }
+  return { pairId: bridgeCfg.pairId, nonce: bridgeCfg.nonce };
+}
+
+async function verifyPairing(code) {
+  const verified = await bridgeFetch('POST', '/auth/verify', {
+    pairId: bridgeCfg.pairId,
+    nonce: bridgeCfg.nonce,
+    code: String(code || '').trim()
+  });
+  bridgeCfg.sessionToken = String(verified.sessionToken || '');
+  bridgeCfg.pairedAt = String(verified.expiresAt || '');
+  await persistConfig();
+  return verified;
+}
+
+async function pushActiveCredential() {
+  return await bridgeFetch('POST', '/ai/credential', activeProfile());
+}
+
+async function completePairing(args) {
+  let code = args && args.code != null ? String(args.code).trim() : '';
+  if (!code) {
+    const promptInput = AgentAPI.prompt || (typeof prompt === 'function' ? prompt : null);
+    if (!promptInput) throw new Error('当前页面不支持输入配对码，请在模组命令中查看状态。');
+    code = String(promptInput(`输入游戏内 /ai pair 显示的 6 位配对码${bridgeCfg.hint ? `（提示：${bridgeCfg.hint}）` : ''}：`) || '').trim();
+  }
+  if (!code) return '已取消配对。';
+
+  await startPairing();
+  const verified = await verifyPairing(code);
+  await pushActiveCredential();
+  return JSON.stringify({
+    paired: true,
+    id: verified.id,
+    name: verified.name,
+    capabilities: verified.capabilities,
+    note: '会话 Token 已缓存；游戏重启后需重新配对。'
+  }, null, 2);
+}
+
 loadStoredConfig();
+if (environment.bridge) bridgeCfg.baseUrl = normalizeBaseUrl(environment.bridge);
+if (environment.pair) bridgeCfg.pairId = environment.pair;
+if (environment.hint) bridgeCfg.hint = environment.hint;
 
 function authHeaders(c) {
   const headers = { Accept: 'application/json' };
-  if (c.token) {
+  if (c.sessionToken) {
+    headers.Authorization = 'Bearer ' + c.sessionToken;
+  } else if (c.token) {
     headers.Authorization = 'Bearer ' + c.token;
   }
   return headers;
@@ -127,6 +220,10 @@ async function bridgeFetch(method, path, body, unavailableAsResult) {
   }
 
   if (!resp.ok) {
+    if (resp.status === 401 && c.sessionToken) {
+      bridgeCfg.sessionToken = '';
+      persistConfig().catch(() => {});
+    }
     if (unavailableAsResult && resp.status === 501) {
       try {
         return await resp.json();
@@ -254,6 +351,33 @@ AgentAPI.defineTool('mcbridge_info', {
 }, async () => {
   return await bridgeFetch('GET', '/info');
 });
+
+AgentAPI.defineTool('mcbridge_pair_status', {
+  description: '查看 mcbridge 配对状态、桥接地址和已授权能力；不返回会话 Token 原文。',
+  parameters: { type: 'object', properties: {} }
+}, async () => {
+  const info = await bridgeFetch('GET', '/info');
+  const cfg = bridgeConfig();
+  return JSON.stringify({
+    paired: !!cfg.sessionToken,
+    baseUrl: cfg.baseUrl,
+    caller: info.caller || null,
+    available: !!info.available,
+    side: info.side,
+    sessionCached: !!cfg.sessionToken,
+    note: '未配对时先调用 mcbridge_pair 输入游戏内显示的配对码。'
+  }, null, 2);
+});
+
+AgentAPI.defineTool('mcbridge_pair', {
+  description: '与 mcbridge 模组完成配对。无 code 时弹出输入框；配对成功后把当前 AI 预设推送到模组。',
+  parameters: {
+    type: 'object',
+    properties: {
+      code: { type: 'string', description: '可选：游戏内 /ai pair 显示的 6 位配对码。' }
+    }
+  }
+}, async (args) => completePairing(args));
 
 AgentAPI.defineTool('mcbridge_plugins', {
   description: '读取 Java 模组已登记的插件身份清单；响应不包含 Token 原文。',
