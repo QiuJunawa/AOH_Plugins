@@ -90,7 +90,7 @@ async function persistConfig(ctx) {
 const REQUESTED_CAPABILITIES = [
   'host_fs', 'host_cmd',
   'state', 'players', 'nearby_entities', 'block_at',
-  'chat', 'command', 'look', 'jump', 'attack', 'use', 'hotbar_slot'
+  'chat', 'command', 'look', 'jump', 'attack', 'break_block', 'use', 'hotbar_slot'
 ];
 
 function activeProfile() {
@@ -434,13 +434,13 @@ AgentAPI.defineTool('mcbridge_screenshot', {
 });
 
 AgentAPI.defineTool('mcbridge_action', {
-  description: '调用 Java 模组桥接动作。客户端动作：chat、command、look、jump、attack、use、hotbar_slot、nearby_entities、block_at；服务端动作：command、say、nearby_entities、block_at。',
+  description: '调用 Java 模组桥接动作。客户端动作：chat、command、look、jump、attack、break_block、use、hotbar_slot、nearby_entities、block_at；服务端动作：command、say、nearby_entities、block_at。',
   parameters: {
     type: 'object',
     properties: {
       action: {
         type: 'string',
-        description: '动作名，如 chat、command、look、jump、attack、use、hotbar_slot、nearby_entities、block_at'
+        description: '动作名，如 chat、command、look、jump、attack、break_block、use、hotbar_slot、nearby_entities、block_at'
       },
       args: {
         type: 'object',

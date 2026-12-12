@@ -42,7 +42,7 @@ Agent-On-HTML（单文件 AI Agent）的第三方插件库。
 | `mcbridge_plugins` | 读取模组已登记的插件身份清单 |
 | `mcbridge_register` | 登记或更新 AOH 插件身份、独立 Token 与动作能力清单 |
 | `mcbridge_screenshot` | 获取客户端 PNG 截图；Base64 尽量写入 VFS |
-| `mcbridge_action` | 调用聊天、命令、视角、跳跃、攻击、使用物品、快捷栏、实体/方块查询等动作 |
+| `mcbridge_action` | 调用聊天、命令、视角、跳跃、攻击、挖掘方块、使用物品、快捷栏、实体/方块查询等动作 |
 | `mcbridge_config` | 配置端点、Token、超时；返回结果不显示 Token 原文 |
 | `mcbridge_agent_status` | 读取游戏内 Agent 运行状态、模型来源与当前 FS/CMD 模式；不返回 Key 原文 |
 | `mcbridge_sync_credential` | 把当前 AOH 预设推送到模组，供游戏内 `/ai` Agent 使用；响应不回传 Key |

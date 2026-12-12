@@ -47,7 +47,7 @@
     {
       "id": "mcbridge",
       "name": "MC Bridge 桥接",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "description": "通过本地 HTTP/JSON 调用 NeoForge Java 模组桥接：配对鉴权、游戏状态、玩家、截图、动作，以及内嵌环境下的本机文件与跨终端命令工具。",
       "author": "qiujunawa",
       "tags": ["minecraft", "neoforge", "bridge", "agent"],
