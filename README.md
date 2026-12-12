@@ -53,7 +53,7 @@ Agent-On-HTML（单文件 AI Agent）的第三方插件库。
 | `mcbridge_host_move_path` | 移动或重命名文件/目录 |
 | `mcbridge_host_delete_path` | 删除文件或递归删除目录 |
 | `mcbridge_host_search_files` | 按文件名/内容子串搜索工作区文件 |
-| `mcbridge_host_run_cmd` | 运行 Windows CMD 命令，受模组策略、超时和输出截断约束 |
+| `mcbridge_host_run_cmd` | 运行宿主终端命令（cmd.exe / bash / zsh / sh），受模组策略、超时和输出截断约束 |
 
 ## 投稿规范
 

@@ -193,8 +193,8 @@ const HOST_TOOLS = [
     content: { type: 'string', description: '区分大小写的内容子串；可选。' },
     limit: { type: 'integer', description: '最大结果数；默认 50。' }
   }, []],
-  ['mcbridge_host_run_cmd', 'run_cmd', '运行 Windows CMD 命令并捕获输出；受模组 CMD 策略、超时和输出截断约束。', {
-    command: { type: 'string', description: 'CMD 命令文本。' },
+  ['mcbridge_host_run_cmd', 'run_cmd', '运行宿主终端命令并捕获输出；Windows 用 cmd.exe，Linux/macOS 用系统 shell；受模组终端策略、超时和输出截断约束。', {
+    command: { type: 'string', description: '终端/shell 命令文本。' },
     cwd: { type: 'string', description: '可选工作目录。' },
     timeout_sec: { type: 'integer', description: '可选超时秒数；默认 30，上限 120。' }
   }, ['command']]
