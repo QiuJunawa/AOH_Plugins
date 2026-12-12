@@ -27,6 +27,10 @@ Agent-On-HTML（单文件 AI Agent）的第三方插件库。
 
 模组内嵌浏览器打开页面时会携带 `mcbridge=1&real_host=1&side=client&host_os=...&game_version=1.21.1&mod_version=...&layout=...&session=...`。宿主启动层统一解析这些参数并通过 `AgentAPI.runtime` 暴露给插件；`mcbridge=1` 时会自动从官方插件库安装并启用本插件。插件再请求 `/agent/environment` 握手；确认内嵌真机环境后重载一次插件以刷新工具清单。本机文件/CMD 工具沿用模组的工作区、FS 模式、CMD 白名单/黑名单、超时与输出截断策略。
 
+### 自动插件参数
+
+`plugins` 支持逗号分隔多个官方库插件 id 或第三方 `.js` 直链，例如 `plugins=mcbridge,hello`；直链示例：`plugins=mcbridge,https%3A%2F%2Fexample.com%2Fplugin.js`。直链插件不视为官方来源：安装前宿主必须弹出强警告，展示来源 URL、代码摘录和权限风险；用户取消则跳过，不会静默下载执行。
+
 | 工具 | 作用 |
 |---|---|
 | `mcbridge_health` | 检查模组桥接服务是否在线 |
