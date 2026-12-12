@@ -17,10 +17,21 @@ const bridgeCfg = {
   timeoutMs: DEFAULTS.timeoutMs
 };
 
-const urlParams = new URLSearchParams(location.search);
+const runtime = (AgentAPI && AgentAPI.runtime) || {};
+const fallbackParams = new URLSearchParams(location.search);
+const pickRuntime = (key, fallbackKey) => {
+  if (runtime[key] != null && runtime[key] !== '') return String(runtime[key]);
+  return fallbackParams.get(fallbackKey) || '';
+};
 const environment = {
-  inGame: urlParams.get('mcbridge') === '1',
-  realHost: urlParams.get('real_host') === '1',
+  inGame: runtime.inGame != null ? !!runtime.inGame : fallbackParams.get('mcbridge') === '1',
+  realHost: runtime.realHost != null ? !!runtime.realHost : fallbackParams.get('real_host') === '1',
+  side: pickRuntime('side', 'side'),
+  hostOs: pickRuntime('hostOs', 'host_os'),
+  gameVersion: pickRuntime('gameVersion', 'game_version'),
+  modVersion: pickRuntime('modVersion', 'mod_version'),
+  layout: pickRuntime('layout', 'layout') || 'panel',
+  session: pickRuntime('session', 'session'),
   snapshot: null
 };
 
@@ -206,7 +217,7 @@ function registerHostTools(snapshot) {
 }
 
 async function refreshEnvironment() {
-  const layout = urlParams.get('layout') || 'panel';
+  const layout = environment.layout;
   try {
     const snapshot = await bridgeFetch('GET', '/agent/environment?layout=' + encodeURIComponent(layout));
     environment.snapshot = snapshot;

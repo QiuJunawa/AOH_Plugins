@@ -25,7 +25,7 @@ Agent-On-HTML（单文件 AI Agent）的第三方插件库。
 
 默认端点 `http://127.0.0.1:25580`；配置存在插件私有 VFS 文件 `/mcbridge/config.json`，不写入宿主 `cfg`，也不需要修改 `index.html`。若模组运行在另一台局域网机器上，先调用 `mcbridge_config` 填写地址与 Token。
 
-模组内嵌浏览器打开页面时会携带 `mcbridge=1&real_host=1&side=client&layout=...&session=...`。插件先请求 `/agent/environment` 握手；确认内嵌真机环境后重载一次插件以刷新工具清单。本机文件/CMD 工具沿用模组的工作区、FS 模式、CMD 白名单/黑名单、超时与输出截断策略。
+模组内嵌浏览器打开页面时会携带 `mcbridge=1&real_host=1&side=client&host_os=...&game_version=1.21.1&mod_version=...&layout=...&session=...`。宿主启动层统一解析这些参数并通过 `AgentAPI.runtime` 暴露给插件；`mcbridge=1` 时会自动从官方插件库安装并启用本插件。插件再请求 `/agent/environment` 握手；确认内嵌真机环境后重载一次插件以刷新工具清单。本机文件/CMD 工具沿用模组的工作区、FS 模式、CMD 白名单/黑名单、超时与输出截断策略。
 
 | 工具 | 作用 |
 |---|---|
