@@ -19,7 +19,9 @@ const bridgeCfg = {
   nonce: '',
   hint: '',
   sessionToken: '',
-  pairedAt: ''
+  pairedAt: '',
+  callerId: '',
+  callerSource: ''
 };
 
 const runtime = (AgentAPI && AgentAPI.runtime) || {};
@@ -75,6 +77,8 @@ async function loadStoredConfig() {
     if (parsed.hint != null) bridgeCfg.hint = String(parsed.hint);
     if (parsed.sessionToken != null) bridgeCfg.sessionToken = String(parsed.sessionToken);
     if (parsed.pairedAt != null) bridgeCfg.pairedAt = String(parsed.pairedAt);
+    if (parsed.callerId != null) bridgeCfg.callerId = String(parsed.callerId);
+    if (parsed.callerSource != null) bridgeCfg.callerSource = String(parsed.callerSource);
   } catch (e) {
     // 配置损坏或 VFS 不可用时保留默认值。
   }
@@ -126,6 +130,8 @@ async function verifyPairing(code) {
   });
   bridgeCfg.sessionToken = String(verified.sessionToken || '');
   bridgeCfg.pairedAt = String(verified.expiresAt || '');
+  bridgeCfg.callerId = String(verified.id || '');
+  bridgeCfg.callerSource = String(verified.name || '');
   await persistConfig();
   return verified;
 }
@@ -597,5 +603,457 @@ AgentAPI.defineTool('mcbridge_apply_connection', {
   }
   return await bridgeFetch('POST', '/bridge/connection', body);
 });
+
+/* ============================================================
+   插件内置连接面板：远端 AOH 没有模组内置 bridgePage 时，由插件自己注入标签页。
+   ============================================================ */
+const PANEL_ID = 'mcbridge-panel';
+const PANEL_PAGE = 'mcbridgePanelPage';
+const PANEL_STYLE = 'mcbridgePanelStyle';
+let panelEls = {};
+let panelBuilt = false;
+let panelObserver = null;
+
+function panelEl(id) {
+  return panelEls[id] || document.getElementById(id);
+}
+
+function panelToast(message, type) {
+  if (AgentAPI.toast) AgentAPI.toast(message, type || 'ok');
+  else console.log('[mcbridge]', message);
+}
+
+function panelError(error) {
+  const message = error && error.message ? error.message : String(error);
+  if (typeof AH !== 'undefined' && AH.ui && AH.ui.error) AH.ui.error(message);
+  else panelToast(message, 'err');
+}
+
+function panelMetaRow(label, value) {
+  const row = document.createElement('div');
+  row.className = 'pb-meta-row';
+  const k = document.createElement('dt');
+  k.textContent = label;
+  const v = document.createElement('dd');
+  v.textContent = value == null ? '—' : String(value);
+  row.append(k, v);
+  return row;
+}
+
+function renderPairStatus() {
+  const el = panelEl('pbBridgePairStatus');
+  if (!el) return;
+  const caller = bridgeCfg.sessionToken && bridgeCfg.callerId ? { id: bridgeCfg.callerId, source: bridgeCfg.callerSource } : null;
+  if (bridgeCfg.sessionToken) {
+    el.textContent = caller
+      ? `已配对：${caller.id || '—'}（${caller.source || '—'}），会话 Token 已缓存。`
+      : '已配对，会话 Token 已缓存。';
+    return;
+  }
+  if (bridgeCfg.pairId) {
+    el.textContent = '配对请求已发起，等待游戏内审批或输入配对码。';
+    return;
+  }
+  el.textContent = '尚未配对。发起配对后，在游戏内 /ai pair 流程中审批。';
+}
+
+function renderConnection(snapshot) {
+  bridgeCfg.connection = snapshot || null;
+  const pill = panelEl('pbBridgeStatusPill');
+  const text = panelEl('pbBridgeStatusText');
+  const meta = panelEl('pbBridgeStatusMeta');
+  const lanList = panelEl('pbBridgeLanList');
+  if (!pill || !text || !meta || !lanList) return;
+
+  if (!snapshot) {
+    pill.textContent = '不可达';
+    pill.className = 'pb-pill danger';
+    text.textContent = '无法连接到桥接服务，请检查地址、端口与 Token。';
+    meta.innerHTML = '';
+    lanList.innerHTML = '<div class="pb-empty">暂无局域网地址</div>';
+    return;
+  }
+
+  const online = !!snapshot.enabled && !!snapshot.available;
+  pill.textContent = online ? '已连接' : '未就绪';
+  pill.className = 'pb-pill ' + (online ? 'ok' : 'warn');
+  text.textContent = online
+    ? `桥接在线：${snapshot.side || 'unknown'}，模组版本 ${snapshot.version || 'unknown'}。`
+    : '桥接服务已响应，但当前游戏侧不可用。';
+
+  meta.innerHTML = '';
+  meta.append(
+    panelMetaRow('绑定模式', snapshot.bindMode),
+    panelMetaRow('服务端口', snapshot.port),
+    panelMetaRow('监听地址', snapshot.host),
+    panelMetaRow('CORS', snapshot.allowCors ? '允许' : '禁止'),
+    panelMetaRow('主 Token', snapshot.tokenConfigured ? '已配置' : '未配置'),
+    panelMetaRow('调用者', snapshot.caller ? `${snapshot.caller.id || '—'}（${snapshot.caller.source || '—'}）` : '—')
+  );
+
+  const addresses = Array.isArray(snapshot.lanAddresses) ? snapshot.lanAddresses : [];
+  lanList.innerHTML = '';
+  if (snapshot.bindMode === 'LAN' && addresses.length) {
+    for (const address of addresses) {
+      const row = document.createElement('div');
+      row.className = 'pb-address-row';
+      const link = document.createElement('code');
+      link.textContent = `http://${address}:${snapshot.port}`;
+      const copy = document.createElement('button');
+      copy.className = 'pb-chip';
+      copy.type = 'button';
+      copy.textContent = '复制';
+      copy.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(link.textContent);
+          panelToast('已复制局域网地址', 'ok');
+        } catch (e) {
+          panelError(e);
+        }
+      });
+      row.append(link, copy);
+      lanList.appendChild(row);
+    }
+  } else if (snapshot.bindMode === 'LAN') {
+    lanList.innerHTML = '<div class="pb-empty">未枚举到非回环网卡地址，请检查主机网络。</div>';
+  } else {
+    lanList.innerHTML = '<div class="pb-empty">当前为 LOOPBACK，局域网设备不可访问。切换为 LAN 后这里会显示可访问地址。</div>';
+  }
+
+  panelEl('pbBridgeBindSelect').value = snapshot.bindMode || 'LOOPBACK';
+  panelEl('pbBridgeServerPort').value = snapshot.port || 25580;
+  panelEl('pbBridgeAllowCors').checked = !!snapshot.allowCors;
+  renderPairStatus();
+}
+
+function fillPluginForm() {
+  const baseUrl = panelEl('pbBridgeBaseUrl');
+  const timeout = panelEl('pbBridgeTimeout');
+  const token = panelEl('pbBridgeToken');
+  if (baseUrl) baseUrl.value = bridgeCfg.baseUrl;
+  if (timeout) timeout.value = bridgeCfg.timeoutMs;
+  if (token) token.value = bridgeCfg.token;
+}
+
+async function refreshPanel() {
+  await loadStoredConfig();
+  fillPluginForm();
+  try {
+    const snapshot = await bridgeFetch('GET', '/bridge/connection');
+    renderConnection(snapshot);
+    panelToast('Bridge 状态已刷新', 'ok');
+  } catch (e) {
+    renderConnection(null);
+    panelError(e);
+  }
+}
+
+async function testConnection() {
+  try {
+    const health = await bridgeFetch('GET', '/health');
+    await refreshPanel();
+    panelToast('连接成功：' + (health.status || 'up'), 'ok');
+  } catch (e) {
+    panelError(e);
+  }
+}
+
+async function savePluginConfig() {
+  const baseUrl = panelEl('pbBridgeBaseUrl');
+  const timeout = panelEl('pbBridgeTimeout');
+  const token = panelEl('pbBridgeToken');
+  if (baseUrl) bridgeCfg.baseUrl = normalizeBaseUrl(baseUrl.value);
+  if (timeout) bridgeCfg.timeoutMs = clampTimeout(timeout.value);
+  if (token) bridgeCfg.token = token.value.trim();
+  await persistConfig();
+  await refreshPanel();
+  panelToast('插件连接配置已保存', 'ok');
+}
+
+async function resetLocal() {
+  bridgeCfg.baseUrl = DEFAULTS.baseUrl;
+  bridgeCfg.token = '';
+  bridgeCfg.timeoutMs = DEFAULTS.timeoutMs;
+  await persistConfig();
+  fillPluginForm();
+  panelToast('已重置为本机回环地址', 'ok');
+}
+
+async function applyServerBinding() {
+  const bindSelect = panelEl('pbBridgeBindSelect');
+  const portInput = panelEl('pbBridgeServerPort');
+  const masterToken = panelEl('pbBridgeMasterToken');
+  const cors = panelEl('pbBridgeAllowCors');
+  const bindMode = bindSelect ? bindSelect.value : 'LOOPBACK';
+  const port = Number(portInput ? portInput.value : 25580);
+  if (!Number.isFinite(port) || port < 1 || port > 65535) {
+    panelError('端口必须在 1 到 65535 之间');
+    return;
+  }
+  const body = {
+    bindMode,
+    port,
+    allowCors: cors ? cors.checked : true
+  };
+  if (masterToken && masterToken.value.trim()) body.token = masterToken.value.trim();
+
+  try {
+    const snapshot = await bridgeFetch('POST', '/bridge/connection', body);
+    renderConnection(snapshot);
+    panelToast('桥接服务已按新绑定重启', 'ok');
+  } catch (e) {
+    panelError(e);
+  }
+}
+
+async function startPanelPairing() {
+  try {
+    const started = await bridgeFetch('POST', '/auth/start', {
+      id: 'aoh-mcbridge',
+      name: 'AOH mcbridge',
+      capabilities: REQUESTED_CAPABILITIES
+    });
+    bridgeCfg.pairId = String(started.pairId || '');
+    bridgeCfg.nonce = String(started.nonce || '');
+    if (started.expiresAt) bridgeCfg.hint = String(started.expiresAt);
+    await persistConfig();
+    renderPairStatus();
+    panelToast('配对请求已发起，请在游戏内审批', 'ok');
+  } catch (e) {
+    panelError(e);
+  }
+}
+
+async function verifyPanelPairing() {
+  const codeInput = panelEl('pbBridgePairCode');
+  const code = codeInput ? codeInput.value.trim() : '';
+  if (!code) {
+    panelError('请输入游戏内配对码');
+    return;
+  }
+  if (!bridgeCfg.pairId || !bridgeCfg.nonce) {
+    panelError('请先发起配对');
+    return;
+  }
+  try {
+    const verified = await bridgeFetch('POST', '/auth/verify', {
+      pairId: bridgeCfg.pairId,
+      nonce: bridgeCfg.nonce,
+      code
+    });
+    bridgeCfg.sessionToken = String(verified.sessionToken || '');
+    bridgeCfg.pairedAt = String(verified.expiresAt || '');
+    bridgeCfg.callerId = verified.id || '';
+    bridgeCfg.callerSource = verified.name || '';
+    await persistConfig();
+    await refreshPanel();
+    panelToast('配对成功，会话 Token 已缓存', 'ok');
+  } catch (e) {
+    panelError(e);
+  }
+}
+
+async function clearPanelSession() {
+  bridgeCfg.sessionToken = '';
+  bridgeCfg.pairId = '';
+  bridgeCfg.nonce = '';
+  bridgeCfg.hint = '';
+  bridgeCfg.pairedAt = '';
+  bridgeCfg.callerId = '';
+  bridgeCfg.callerSource = '';
+  await persistConfig();
+  renderPairStatus();
+  panelToast('配对会话已清除', 'ok');
+}
+
+function cleanupPanel() {
+  if (panelObserver) {
+    panelObserver.disconnect();
+    panelObserver = null;
+  }
+  const style = document.getElementById(PANEL_STYLE);
+  if (style) style.remove();
+  const page = document.getElementById(PANEL_PAGE);
+  if (page) page.remove();
+  const btn = document.querySelector(`.rail-btn[data-page="${PANEL_ID}"]`);
+  if (btn) btn.remove();
+  panelEls = {};
+  panelBuilt = false;
+}
+
+function buildPanel() {
+  cleanupPanel();
+
+  const style = document.createElement('style');
+  style.id = PANEL_STYLE;
+  style.textContent = [
+    `#${PANEL_PAGE} { position: fixed; inset: 0 0 0 56px; z-index: 20; background: var(--bg, #f5f5f5); display: flex; flex-direction: column; }`,
+    `#${PANEL_PAGE}[hidden] { display: none; }`,
+    `#${PANEL_PAGE} .pb-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 26px 30px; display: flex; flex-direction: column; gap: 12px; }`,
+    `#${PANEL_PAGE} .pb-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 12px; }`,
+    `#${PANEL_PAGE} .pb-card { border: 1px solid var(--line-soft, #e5e5e5); border-radius: 12px; background: var(--panel-2, #fff); padding: 14px 16px; }`,
+    `#${PANEL_PAGE} .pb-card h3 { margin: 0 0 4px; font-size: 13.5px; display: flex; align-items: center; gap: 8px; }`,
+    `#${PANEL_PAGE} .pb-card p { margin: 0 0 10px; font-size: 12px; color: var(--text-3, #777); line-height: 1.65; }`,
+    `#${PANEL_PAGE} .pb-field { margin-bottom: 14px; }`,
+    `#${PANEL_PAGE} .pb-field label { display: block; font-size: 12.5px; color: var(--text-2, #333); margin-bottom: 7px; }`,
+    `#${PANEL_PAGE} .pb-two-col { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }`,
+    `#${PANEL_PAGE} input, #${PANEL_PAGE} select { width: 100%; background: var(--input, #f7f7f7); border: 1px solid var(--line, #ddd); border-radius: 8px; padding: 8px 10px; outline: none; min-width: 0; }`,
+    `#${PANEL_PAGE} .pb-end { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }`,
+    `#${PANEL_PAGE} .pb-chip { border: 1px solid var(--line-soft, #e5e5e5); border-radius: 8px; padding: 6px 10px; font-size: 12px; background: var(--panel-3, #f0f0f0); color: var(--text-2, #333); }`,
+    `#${PANEL_PAGE} .pb-chip.primary { background: var(--accent, #2f6fed); border-color: var(--accent, #2f6fed); color: #fff; }`,
+    `#${PANEL_PAGE} .pb-chip.danger { color: var(--danger, #c62828); border-color: var(--danger-soft, #f3c2c2); }`,
+    `#${PANEL_PAGE} .pb-pill { display: inline-flex; align-items: center; border: 1px solid var(--line-soft, #e5e5e5); border-radius: 99px; padding: 2px 9px; font-size: 11px; color: var(--text-3, #777); background: var(--panel-2, #fff); }`,
+    `#${PANEL_PAGE} .pb-pill.ok { color: var(--ok, #1f8a4c); border-color: var(--ok-soft, #c8ecd6); background: var(--ok-soft, #e8f6ee); }`,
+    `#${PANEL_PAGE} .pb-pill.warn { color: var(--warn, #b26a00); border-color: var(--warn-soft, #f5ddb5); background: var(--warn-soft, #fff4e2); }`,
+    `#${PANEL_PAGE} .pb-pill.danger { color: var(--danger, #c62828); border-color: var(--danger-soft, #f3c2c2); background: var(--danger-soft, #fbeaea); }`,
+    `#${PANEL_PAGE} .pb-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 14px; margin: 10px 0 0; }`,
+    `#${PANEL_PAGE} .pb-meta-row { display: flex; gap: 8px; min-width: 0; font-size: 12px; }`,
+    `#${PANEL_PAGE} .pb-meta-row dt { flex: none; width: 64px; color: var(--text-3, #777); }`,
+    `#${PANEL_PAGE} .pb-meta-row dd { flex: 1; min-width: 0; color: var(--text-2, #333); overflow-wrap: anywhere; }`,
+    `#${PANEL_PAGE} .pb-address-list { display: flex; flex-direction: column; gap: 7px; margin-top: 10px; }`,
+    `#${PANEL_PAGE} .pb-address-row { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line-soft, #e5e5e5); border-radius: 8px; background: var(--bg-soft, #fafafa); padding: 8px 10px; }`,
+    `#${PANEL_PAGE} .pb-address-row code { flex: 1; min-width: 0; font: 12px ui-monospace, monospace; color: var(--text-2, #333); overflow-wrap: anywhere; }`,
+    `#${PANEL_PAGE} .pb-empty { border: 1px dashed var(--line-soft, #e5e5e5); border-radius: 8px; padding: 12px; font-size: 12px; color: var(--text-3, #777); background: var(--bg-soft, #fafafa); }`,
+    `#${PANEL_PAGE} .pb-switch { display: flex; align-items: center; min-height: 34px; }`,
+    `#${PANEL_PAGE} .pb-switch label { display: flex; align-items: center; gap: 8px; margin: 0; }`,
+    `@media (max-width: 900px) { #${PANEL_PAGE} .pb-grid, #${PANEL_PAGE} .pb-two-col { grid-template-columns: 1fr; } #${PANEL_PAGE} .pb-meta { grid-template-columns: 1fr; } }`
+  ].join('\n');
+  document.head.appendChild(style);
+
+  const page = document.createElement('section');
+  page.id = PANEL_PAGE;
+  page.className = 'page';
+  page.hidden = true;
+  page.innerHTML = [
+    '<header class="page-head"><div><h2>Bridge 连接</h2><p>查看 MC 模组桥接状态，配置本机/局域网地址、Token 与配对会话。</p></div>',
+    '<button class="pb-chip" id="pbBridgeRefresh" type="button">刷新</button></header>',
+    '<div class="pb-body">',
+    '<div class="pb-grid">',
+    '<div class="pb-card"><h3>连接状态 <span class="pb-pill" id="pbBridgeStatusPill">未检测</span></h3>',
+    '<p id="pbBridgeStatusText">点击刷新或测试连接，检查模组 HTTP 桥接是否可达。</p>',
+    '<dl class="pb-meta" id="pbBridgeStatusMeta"></dl></div>',
+    '<div class="pb-card"><h3>局域网地址</h3><p>绑定为 LAN 时，其他设备可用下面的地址访问；绑定为 LOOPBACK 时仅本机可访问。</p>',
+    '<div class="pb-address-list" id="pbBridgeLanList"></div></div>',
+    '</div>',
+    '<div class="pb-card"><h3>插件连接配置</h3><div class="pb-two-col">',
+    '<div class="pb-field"><label>桥接地址</label><input id="pbBridgeBaseUrl" placeholder="http://127.0.0.1:25580" spellcheck="false"></div>',
+    '<div class="pb-field"><label>请求超时（毫秒）</label><input id="pbBridgeTimeout" type="number" min="500" max="120000" step="500" value="5000"></div>',
+    '</div><div class="pb-field"><label>Bearer Token</label><input id="pbBridgeToken" type="password" placeholder="留空表示不修改；局域网访问必须配置主 Token 或插件 Token" autocomplete="off" spellcheck="false">',
+    '<p>Token 只保存在当前页面 VFS 配置中，不会回显到日志或聊天。</p></div>',
+    '<div class="pb-end"><button class="pb-chip" id="pbBridgeResetLocal" type="button">重置为本机</button><button class="pb-chip" id="pbBridgeTest" type="button">测试连接</button><button class="pb-chip primary" id="pbBridgeSave" type="button">保存配置</button></div></div>',
+    '<div class="pb-card"><h3>模组服务端绑定</h3><p>切换到 LAN 后，非回环设备必须携带有效 Token；保存会重启桥接服务并清空当前配对会话。</p><div class="pb-two-col">',
+    '<div class="pb-field"><label>绑定模式</label><select id="pbBridgeBindSelect"><option value="LOOPBACK">LOOPBACK（仅本机）</option><option value="LAN">LAN（局域网可访问）</option></select></div>',
+    '<div class="pb-field"><label>服务端口</label><input id="pbBridgeServerPort" type="number" min="1" max="65535" step="1" value="25580"></div>',
+    '</div><div class="pb-two-col">',
+    '<div class="pb-field"><label>主 Token（可选）</label><input id="pbBridgeMasterToken" type="password" placeholder="留空表示不修改主 Token" autocomplete="off" spellcheck="false"></div>',
+    '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeAllowCors" checked><span>允许浏览器跨域调用（CORS）</span></label></div>',
+    '</div><div class="pb-end"><button class="pb-chip primary" id="pbBridgeApply" type="button">应用并重启桥接</button></div></div>',
+    '<div class="pb-card"><h3>插件配对</h3><p>配对成功后会话 Token 会缓存到本页面；游戏重启后需要重新配对。</p><div class="pb-field"><label>配对状态</label><div id="pbBridgePairStatus">尚未查询</div></div>',
+    '<div class="pb-field"><label>游戏内配对码</label><input id="pbBridgePairCode" type="text" maxlength="8" placeholder="输入 /ai pair 后显示的配对码" spellcheck="false"></div>',
+    '<div class="pb-end"><button class="pb-chip" id="pbBridgePairStart" type="button">发起配对</button><button class="pb-chip primary" id="pbBridgePairVerify" type="button">验证配对码</button><button class="pb-chip danger" id="pbBridgePairClear" type="button">清除会话</button></div></div>',
+    '</div>'
+  ].join('\n');
+  document.body.appendChild(page);
+
+  const railTop = document.querySelector('nav.rail .rail-top') || document.querySelector('nav.rail');
+  const navBtn = document.createElement('button');
+  navBtn.type = 'button';
+  navBtn.className = 'rail-btn';
+  navBtn.dataset.page = PANEL_ID;
+  navBtn.title = 'Bridge 连接';
+  navBtn.setAttribute('aria-label', 'Bridge 连接');
+  navBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>';
+  if (railTop) railTop.appendChild(navBtn);
+
+  panelEls = {
+    pbBridgeRefresh: page.querySelector('#pbBridgeRefresh'),
+    pbBridgeStatusPill: page.querySelector('#pbBridgeStatusPill'),
+    pbBridgeStatusText: page.querySelector('#pbBridgeStatusText'),
+    pbBridgeStatusMeta: page.querySelector('#pbBridgeStatusMeta'),
+    pbBridgeLanList: page.querySelector('#pbBridgeLanList'),
+    pbBridgeBaseUrl: page.querySelector('#pbBridgeBaseUrl'),
+    pbBridgeTimeout: page.querySelector('#pbBridgeTimeout'),
+    pbBridgeToken: page.querySelector('#pbBridgeToken'),
+    pbBridgeResetLocal: page.querySelector('#pbBridgeResetLocal'),
+    pbBridgeTest: page.querySelector('#pbBridgeTest'),
+    pbBridgeSave: page.querySelector('#pbBridgeSave'),
+    pbBridgeBindSelect: page.querySelector('#pbBridgeBindSelect'),
+    pbBridgeServerPort: page.querySelector('#pbBridgeServerPort'),
+    pbBridgeMasterToken: page.querySelector('#pbBridgeMasterToken'),
+    pbBridgeAllowCors: page.querySelector('#pbBridgeAllowCors'),
+    pbBridgeApply: page.querySelector('#pbBridgeApply'),
+    pbBridgePairStatus: page.querySelector('#pbBridgePairStatus'),
+    pbBridgePairCode: page.querySelector('#pbBridgePairCode'),
+    pbBridgePairStart: page.querySelector('#pbBridgePairStart'),
+    pbBridgePairVerify: page.querySelector('#pbBridgePairVerify'),
+    pbBridgePairClear: page.querySelector('#pbBridgePairClear')
+  };
+
+  panelEls.pbBridgeRefresh.addEventListener('click', refreshPanel);
+  panelEls.pbBridgeTest.addEventListener('click', testConnection);
+  panelEls.pbBridgeSave.addEventListener('click', savePluginConfig);
+  panelEls.pbBridgeResetLocal.addEventListener('click', resetLocal);
+  panelEls.pbBridgeApply.addEventListener('click', applyServerBinding);
+  panelEls.pbBridgePairStart.addEventListener('click', startPanelPairing);
+  panelEls.pbBridgePairVerify.addEventListener('click', verifyPanelPairing);
+  panelEls.pbBridgePairClear.addEventListener('click', clearPanelSession);
+
+  navBtn.addEventListener('click', openPanel);
+
+  const appEl = document.querySelector('.app');
+  if (appEl) {
+    panelObserver = new MutationObserver(() => {
+      if (appEl.style.display !== 'none') hidePanel();
+    });
+    panelObserver.observe(appEl, { attributes: true, attributeFilter: ['style'] });
+  }
+  panelBuilt = true;
+}
+
+function hidePanel() {
+  const page = panelEl(PANEL_PAGE);
+  const navBtn = document.querySelector(`.rail-btn[data-page="${PANEL_ID}"]`);
+  if (page) page.hidden = true;
+  if (navBtn) navBtn.classList.remove('active');
+}
+
+function openPanel() {
+  const builtin = document.querySelector('.rail-btn[data-page="bridge"]');
+  if (builtin) {
+    builtin.click();
+    return '已打开模组内置 Bridge 连接页';
+  }
+  if (!panelBuilt) buildPanel();
+  if (typeof AH !== 'undefined' && AH.app && AH.app.setPage) AH.app.setPage(PANEL_ID);
+  ['pluginsPage', 'tasksPage', 'vfsPage', 'bridgePage'].forEach((pid) => {
+    const el = document.getElementById(pid);
+    if (el) el.hidden = true;
+  });
+  document.querySelectorAll('.rail-btn[data-page]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.page === PANEL_ID);
+  });
+  const page = panelEl(PANEL_PAGE);
+  if (page) page.hidden = false;
+  refreshPanel();
+  return '已打开 Bridge 插件面板';
+}
+
+document.addEventListener('click', (event) => {
+  const btn = event.target.closest && event.target.closest('.rail-btn[data-page]');
+  if (btn && btn.dataset.page !== PANEL_ID) hidePanel();
+}, true);
+
+if (!document.getElementById('bridgePage')) {
+  buildPanel();
+}
+
+if (typeof onUnload === 'function') {
+  onUnload(cleanupPanel);
+}
+
+AgentAPI.defineTool('mcbridge_open_panel', {
+  description: '打开 mcbridge 插件的 Bridge 连接面板，查看桥接状态并配置本机/局域网连接。',
+  parameters: { type: 'object', properties: {} }
+}, async () => openPanel());
 
 AgentAPI.toast('mcbridge 插件已加载：已注册 Java 模组桥接工具');
