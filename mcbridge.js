@@ -96,7 +96,7 @@ async function persistConfig(ctx) {
 const REQUESTED_CAPABILITIES = [
   'host_fs', 'host_cmd',
   'state', 'players', 'nearby_entities', 'block_at',
-  'chat', 'chat_reply', 'command', 'look', 'jump', 'attack', 'break_block', 'use', 'hotbar_slot'
+  'chat', 'chat_reply', 'chat_pending', 'chat_flush', 'command', 'look', 'jump', 'attack', 'break_block', 'use', 'hotbar_slot'
 ];
 
 function activeProfile() {
@@ -623,8 +623,29 @@ AgentAPI.defineTool('mcbridge_chat_messages', {
   return await bridgeFetch('GET', '/chat/messages' + query);
 });
 
+AgentAPI.defineTool('mcbridge_chat_pending', {
+  description: '读取缓冲模式下尚未打包发送的待处理聊天消息、条数、阈值和最旧时间；逐条模式下 pending 应为 0。',
+  parameters: { type: 'object', properties: {} }
+}, async () => {
+  return await bridgeFetch('GET', '/chat/pending');
+});
+
+AgentAPI.defineTool('mcbridge_chat_flush', {
+  description: '把当前待打包聊天消息立即 flush 成一个批量组并写入聊天历史；可用于面板手动打包或脚本触发。',
+  parameters: {
+    type: 'object',
+    properties: {
+      reason: { type: 'string', description: '打包原因，如 panel、shortcut、script；默认 panel。' }
+    }
+  }
+}, async (args) => {
+  const body = {};
+  if (args && args.reason != null) body.reason = String(args.reason).trim();
+  return await bridgeFetch('POST', '/chat/flush', body);
+});
+
 AgentAPI.defineTool('mcbridge_chat_config', {
-  description: '读取或保存模组聊天行为：是否监听其他玩家、忽略自身消息、是否包含系统消息、AI 回复前缀、回复格式、玩家过滤名单和历史条数。',
+  description: '读取或保存模组聊天行为：监听其他玩家、忽略自身消息、系统消息、AI 回复前缀、回复格式、玩家过滤名单、历史条数以及入站消息逐条/缓冲打包模式。',
   parameters: {
     type: 'object',
     properties: {
@@ -636,7 +657,11 @@ AgentAPI.defineTool('mcbridge_chat_config', {
       replyStyle: { type: 'string', description: 'PREFIX 或 PREFIX_AND_TARGET。' },
       filterMode: { type: 'string', description: 'ALL、WHITELIST 或 BLACKLIST。' },
       filteredPlayers: { type: 'array', items: { type: 'string' }, description: '过滤玩家名单。' },
-      maxHistory: { type: 'integer', description: '最大保留消息条数，范围 10~2000。' }
+      maxHistory: { type: 'integer', description: '最大保留消息条数，范围 10~2000。' },
+      chatBatchMode: { type: 'string', description: 'SINGLE 逐条发送；BUFFERED 先缓冲到阈值或手动打包。' },
+      chatBatchThreshold: { type: 'integer', description: '缓冲模式下自动打包的消息条数，范围 1~20。' },
+      chatBatchIncludeSystem: { type: 'boolean', description: '系统消息是否也进入缓冲；默认 false，系统消息绕过缓冲。' },
+      chatBatchPendingLimit: { type: 'integer', description: '待打包缓冲上限，范围 10~500。' }
     }
   }
 }, async (args) => {
@@ -810,8 +835,13 @@ function defaultChatConfig() {
     filterMode: 'ALL',
     filteredPlayers: [],
     maxHistory: 200,
+    chatBatchMode: 'SINGLE',
+    chatBatchThreshold: 3,
+    chatBatchIncludeSystem: false,
+    chatBatchPendingLimit: 100,
     latestId: 0,
-    count: 0
+    count: 0,
+    pendingCount: 0
   };
 }
 
@@ -830,6 +860,41 @@ function fillChatConfig(cfg) {
   setValue('pbBridgeFilterMode', current.filterMode);
   setValue('pbBridgeFilteredPlayers', Array.isArray(current.filteredPlayers) ? current.filteredPlayers.join(', ') : '');
   setValue('pbBridgeMaxHistory', current.maxHistory);
+  setValue('pbBridgeBatchMode', current.chatBatchMode || 'SINGLE');
+  setValue('pbBridgeBatchThreshold', current.chatBatchThreshold || 3);
+  setChecked('pbBridgeBatchIncludeSystem', current.chatBatchIncludeSystem);
+  setValue('pbBridgeBatchPendingLimit', current.chatBatchPendingLimit || 100);
+}
+
+function renderPending(data) {
+  const list = panelEl('pbBridgePendingList');
+  const meta = panelEl('pbBridgePendingMeta');
+  if (!list || !meta) return;
+  const messages = Array.isArray(data && data.messages) ? data.messages : [];
+  const count = Number(data && data.pendingCount != null ? data.pendingCount : messages.length);
+  const threshold = Number(data && data.threshold != null ? data.threshold : 0);
+  meta.textContent = count
+    ? `待打包 ${count} 条 / 阈值 ${threshold}`
+    : '当前没有待打包消息';
+  list.innerHTML = '';
+  if (!messages.length) {
+    list.innerHTML = '<div class="pb-chat-empty">缓冲模式下暂未发送的消息会显示在这里；逐条模式下应始终为空。</div>';
+    return;
+  }
+  for (const item of messages.slice(-30).reverse()) {
+    const row = document.createElement('div');
+    row.className = 'pb-chat-row' + (item.system ? ' system' : '');
+    const metaRow = document.createElement('div');
+    metaRow.className = 'pb-chat-meta';
+    const badge = item.system ? '<span class="pb-chip mini">系统</span> ' : '';
+    const time = item.time ? new Date(item.time).toLocaleString() : '';
+    metaRow.textContent = `${badge}${item.sender || '未知'} · ${time}`;
+    const body = document.createElement('div');
+    body.className = 'pb-chat-message';
+    body.textContent = item.message || '';
+    row.append(metaRow, body);
+    list.appendChild(row);
+  }
 }
 
 function renderChatMessages(data) {
@@ -867,6 +932,8 @@ async function refreshChatPanel() {
     fillChatConfig(config);
     const messages = await bridgeFetch('GET', '/chat/messages?since=0&limit=50');
     renderChatMessages(messages);
+    const pending = await bridgeFetch('GET', '/chat/pending');
+    renderPending(pending);
   } catch (e) {
     panelError(e);
   }
@@ -875,8 +942,18 @@ async function refreshChatPanel() {
 async function saveChatConfig() {
   const filteredText = panelEl('pbBridgeFilteredPlayers');
   const maxHistory = Number(panelEl('pbBridgeMaxHistory') ? panelEl('pbBridgeMaxHistory').value : 200);
+  const batchThreshold = Number(panelEl('pbBridgeBatchThreshold') ? panelEl('pbBridgeBatchThreshold').value : 3);
+  const pendingLimit = Number(panelEl('pbBridgeBatchPendingLimit') ? panelEl('pbBridgeBatchPendingLimit').value : 100);
   if (!Number.isFinite(maxHistory) || maxHistory < 10 || maxHistory > 2000) {
     panelError('历史条数必须在 10 到 2000 之间');
+    return;
+  }
+  if (!Number.isFinite(batchThreshold) || batchThreshold < 1 || batchThreshold > 20) {
+    panelError('自动打包条数必须在 1 到 20 之间');
+    return;
+  }
+  if (!Number.isFinite(pendingLimit) || pendingLimit < 10 || pendingLimit > 500) {
+    panelError('待打包缓冲上限必须在 10 到 500 之间');
     return;
   }
   const body = {
@@ -888,7 +965,11 @@ async function saveChatConfig() {
     replyStyle: panelEl('pbBridgeReplyStyle') ? panelEl('pbBridgeReplyStyle').value : 'PREFIX',
     filterMode: panelEl('pbBridgeFilterMode') ? panelEl('pbBridgeFilterMode').value : 'ALL',
     filteredPlayers: filteredText ? filteredText.value.split(',').map(s => s.trim()).filter(Boolean) : [],
-    maxHistory
+    maxHistory,
+    chatBatchMode: panelEl('pbBridgeBatchMode') ? panelEl('pbBridgeBatchMode').value : 'SINGLE',
+    chatBatchThreshold: batchThreshold,
+    chatBatchIncludeSystem: panelEl('pbBridgeBatchIncludeSystem') ? panelEl('pbBridgeBatchIncludeSystem').checked : false,
+    chatBatchPendingLimit: pendingLimit
   };
   try {
     const saved = await bridgeFetch('POST', '/chat/config', body);
@@ -929,6 +1010,18 @@ async function clearChatMessages() {
     await bridgeFetch('POST', '/chat/clear', {});
     await refreshChatPanel();
     panelToast('聊天历史已清空', 'ok');
+  } catch (e) {
+    panelError(e);
+  }
+}
+
+async function flushPendingMessages(reason) {
+  try {
+    const result = await bridgeFetch('POST', '/chat/flush', { reason: reason || 'panel' });
+    await refreshChatPanel();
+    panelToast(result.messageCount
+      ? `已打包 ${result.messageCount} 条消息（${result.batchId || '批量'}）`
+      : '当前没有待打包消息', 'ok');
   } catch (e) {
     panelError(e);
   }
@@ -1066,7 +1159,17 @@ async function clearPanelSession() {
   panelToast('配对会话已清除', 'ok');
 }
 
+function onPanelShortcut(event) {
+  const page = panelEl(PANEL_PAGE);
+  if (!page || page.hidden) return;
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    event.preventDefault();
+    flushPendingMessages('shortcut');
+  }
+}
+
 function cleanupPanel() {
+  document.removeEventListener('keydown', onPanelShortcut);
   if (panelObserver) {
     panelObserver.disconnect();
     panelObserver = null;
@@ -1168,7 +1271,13 @@ function buildPanel() {
     '<div class="pb-field"><label>玩家过滤</label><select id="pbBridgeFilterMode"><option value="ALL">全部</option><option value="WHITELIST">白名单</option><option value="BLACKLIST">黑名单</option></select></div>',
     '<div class="pb-field"><label>过滤名单（逗号分隔）</label><input id="pbBridgeFilteredPlayers" placeholder="Steve, Alex"></div>',
     '<div class="pb-field"><label>最大历史条数</label><input id="pbBridgeMaxHistory" type="number" min="10" max="2000" step="10" value="200"></div>',
+    '<div class="pb-field"><label>打包模式</label><select id="pbBridgeBatchMode"><option value="SINGLE">SINGLE 逐条发送</option><option value="BUFFERED">BUFFERED 缓冲打包</option></select></div>',
+    '<div class="pb-field"><label>自动打包阈值（条）</label><input id="pbBridgeBatchThreshold" type="number" min="1" max="20" step="1" value="3"></div>',
+    '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeBatchIncludeSystem"><span>系统消息也进入缓冲</span></label></div>',
+    '<div class="pb-field"><label>待打包缓冲上限（条）</label><input id="pbBridgeBatchPendingLimit" type="number" min="10" max="500" step="10" value="100"></div>',
     '</div><div class="pb-end"><button class="pb-chip primary" id="pbBridgeChatSave" type="button">保存聊天行为</button></div></div>',
+    '<div class="pb-card"><h3>待打包消息</h3><p id="pbBridgePendingMeta">尚未查询</p><div class="pb-chat-list" id="pbBridgePendingList"></div>',
+    '<div class="pb-end" style="margin-top:8px"><button class="pb-chip primary" id="pbBridgeFlushPending" type="button">立即打包（Ctrl+Enter）</button></div></div>',
     '<div class="pb-card"><h3>聊天历史与 AI 回复</h3><p id="pbBridgeChatMeta">尚未查询</p><div class="pb-chat-list" id="pbBridgeChatList"></div>',
     '<div class="pb-field" style="margin-top:12px"><label>回复正文</label><input id="pbBridgeReplyMessage" placeholder="输入要发送给游戏内玩家的 AI 回复" spellcheck="false"></div><div class="pb-two-col">',
     '<div class="pb-field"><label>目标玩家（可选）</label><input id="pbBridgeReplyTarget" placeholder="留空则不显示目标名"></div>',
@@ -1219,7 +1328,14 @@ function buildPanel() {
     pbBridgeFilterMode: page.querySelector('#pbBridgeFilterMode'),
     pbBridgeFilteredPlayers: page.querySelector('#pbBridgeFilteredPlayers'),
     pbBridgeMaxHistory: page.querySelector('#pbBridgeMaxHistory'),
+    pbBridgeBatchMode: page.querySelector('#pbBridgeBatchMode'),
+    pbBridgeBatchThreshold: page.querySelector('#pbBridgeBatchThreshold'),
+    pbBridgeBatchIncludeSystem: page.querySelector('#pbBridgeBatchIncludeSystem'),
+    pbBridgeBatchPendingLimit: page.querySelector('#pbBridgeBatchPendingLimit'),
     pbBridgeChatSave: page.querySelector('#pbBridgeChatSave'),
+    pbBridgePendingMeta: page.querySelector('#pbBridgePendingMeta'),
+    pbBridgePendingList: page.querySelector('#pbBridgePendingList'),
+    pbBridgeFlushPending: page.querySelector('#pbBridgeFlushPending'),
     pbBridgeChatMeta: page.querySelector('#pbBridgeChatMeta'),
     pbBridgeChatList: page.querySelector('#pbBridgeChatList'),
     pbBridgeReplyMessage: page.querySelector('#pbBridgeReplyMessage'),
@@ -1242,6 +1358,9 @@ function buildPanel() {
   panelEls.pbBridgeChatRefresh.addEventListener('click', refreshChatPanel);
   panelEls.pbBridgeChatClear.addEventListener('click', clearChatMessages);
   panelEls.pbBridgeReplySend.addEventListener('click', sendChatReply);
+  panelEls.pbBridgeFlushPending.addEventListener('click', () => flushPendingMessages('panel'));
+
+  document.addEventListener('keydown', onPanelShortcut);
 
   navBtn.addEventListener('click', openPanel);
 
