@@ -25,7 +25,7 @@ Agent-On-HTML（单文件 AI Agent）的第三方插件库。
 
 默认端点 `http://127.0.0.1:25580`；配置存在插件私有 VFS 文件 `/mcbridge/config.json`，不写入宿主 `cfg`，也不需要修改 `index.html`。若模组运行在另一台局域网机器上，先调用 `mcbridge_config` 填写地址与 Token。
 
-模组内嵌浏览器打开页面时会携带 `mcbridge=1&real_host=1&side=client&host_os=...&game_version=1.21.1&mod_version=...&layout=...&session=...&bridge=127.0.0.1:25580`。宿主启动层统一解析这些参数并通过 `AgentAPI.runtime` 暴露给插件；`mcbridge=1` 时会自动从官方插件库安装并启用本插件。`bridge` 覆盖默认桥接地址；配置 Token 只存插件私有 VFS，不写入 URL 或聊天记录。插件再请求 `/agent/environment` 握手；确认内嵌真机环境后重载一次插件以刷新工具清单。本机文件/CMD 工具沿用模组的工作区、FS 模式、CMD 白名单/黑名单、超时与输出截断策略。
+模组内嵌浏览器打开页面时会携带 `mcbridge=1&real_host=1&side=client&host_os=...&game_version=1.21.1&mod_version=...&layout=...&session=...&bridge=127.0.0.1:25580`。宿主启动层统一解析这些参数并通过 `AgentAPI.runtime` 暴露给插件；`mcbridge=1` 时会自动从官方插件库安装并启用本插件。`bridge` 覆盖默认桥接地址；宿主支持图片输入时可额外携带 `vision=1`，截图工具结果会标记 `visionSupported`。配置 Token 只存插件私有 VFS，不写入 URL 或聊天记录。插件再请求 `/agent/environment` 握手；确认内嵌真机环境后重载一次插件以刷新工具清单。本机文件/CMD 工具沿用模组的工作区、FS 模式、CMD 白名单/黑名单、超时与输出截断策略。
 
 ### 自动插件参数
 
@@ -36,8 +36,9 @@ Agent-On-HTML（单文件 AI Agent）的第三方插件库。
 | `mcbridge_health` | 检查模组桥接服务是否在线 |
 | `mcbridge_info` | 读取客户端/服务端、监听模式与可用工具清单 |
 | `mcbridge_state` | 读取玩家位置、生命、饥饿、维度、背包等状态快照 |
+| `mcbridge_overlay_state` | 读取独立的客户端界面元素快照：Actionbar、标题/字幕、Toast、本地聊天条目，不混入聊天历史 |
 | `mcbridge_players` | 读取在线或可见玩家列表 |
-| `mcbridge_screenshot` | 获取客户端 PNG 截图；Base64 尽量写入 VFS |
+| `mcbridge_screenshot` | 获取客户端 PNG 截图；仅宿主/模型声明视觉输入支持时可被 AI 直接查看，Base64 尽量写入 VFS |
 | `mcbridge_action` | 调用聊天、命令、视角、跳跃、攻击、挖掘方块、使用物品、快捷栏、实体/方块查询等动作 |
 | `mcbridge_config` | 配置端点、Token、超时；返回结果不显示 Token 原文 |
 | `mcbridge_agent_status` | 读取游戏内 Agent 运行状态、模型来源与当前 FS/CMD 模式；不返回 Key 原文 |

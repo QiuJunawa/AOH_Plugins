@@ -34,6 +34,7 @@ const environment = {
   layout: pickRuntime('layout', 'layout') || 'panel',
   session: pickRuntime('session', 'session'),
   bridge: pickRuntime('bridge', 'bridge'),
+  vision: runtime.vision != null ? !!runtime.vision : fallbackParams.get('vision') === '1',
   snapshot: null
 };
 
@@ -293,6 +294,13 @@ AgentAPI.defineTool('mcbridge_state', {
   return asToolResult(await bridgeFetch('GET', '/state'));
 });
 
+AgentAPI.defineTool('mcbridge_overlay_state', {
+  description: '读取不经过聊天网络通道的客户端界面元素：Actionbar、标题/字幕、Toast 通知和本地聊天条目；这些内容单独返回，不混入聊天历史。',
+  parameters: { type: 'object', properties: {} }
+}, async () => {
+  return asToolResult(await bridgeFetch('GET', '/ui/state'));
+});
+
 AgentAPI.defineTool('mcbridge_players', {
   description: '读取当前在线或客户端可见玩家列表。',
   parameters: { type: 'object', properties: {} }
@@ -301,7 +309,7 @@ AgentAPI.defineTool('mcbridge_players', {
 });
 
 AgentAPI.defineTool('mcbridge_screenshot', {
-  description: '获取客户端 PNG 截图。服务端没有帧缓冲时模组返回不可用；截图 Base64 会尽量写入 VFS，避免把大图塞进模型上下文。',
+  description: '获取客户端 PNG 截图。只有宿主/模型支持视觉输入时截图才能被 AI 直接查看；服务端无帧缓冲时模组返回不可用。Base64 会尽量写入 VFS，避免大图塞进模型上下文。',
   parameters: { type: 'object', properties: {} }
 }, async (args, ctx) => {
   const shot = await bridgeFetch('GET', '/screenshot', undefined, true);
@@ -312,6 +320,10 @@ AgentAPI.defineTool('mcbridge_screenshot', {
   const dataUrl = String(shot.dataUrl || '');
   const base64 = dataUrl.split(',')[1] || '';
   const vfs = ctx && ctx.VFS;
+  const visionSupported = environment.vision;
+  const visionNote = visionSupported
+    ? 'Base64 PNG 已写入 VFS，需解码为 .png；当前宿主已声明视觉输入支持。'
+    : '当前宿主/模型未声明视觉输入支持，模型不能直接查看截图；需在支持图片输入的宿主中打开 VFS 图片。';
 
   if (base64 && vfs && typeof vfs.writeFile === 'function') {
     const stamp = new Date().toISOString().replace(/[^0-9]/g, '');
@@ -321,15 +333,18 @@ AgentAPI.defineTool('mcbridge_screenshot', {
       saved: path,
       size: shot.size,
       contentType: shot.contentType,
-      note: 'Base64 PNG 已写入 VFS，需解码为 .png；dataUrl 未回传模型以节省上下文。'
+      visionSupported,
+      note: visionNote
     });
   }
 
   return asToolResult({
     size: shot.size,
     contentType: shot.contentType,
+    visionSupported,
     dataUrl: dataUrl.slice(0, 4096),
-    truncated: dataUrl.length > 4096
+    truncated: dataUrl.length > 4096,
+    note: visionNote
   });
 });
 
@@ -672,6 +687,10 @@ function defaultChatConfig() {
     watchOtherPlayers: true,
     ignoreSelf: true,
     includeSystemMessages: false,
+    captureActionbar: true,
+    captureTitles: true,
+    captureToasts: false,
+    captureLocalChat: true,
     replyPrefix: '[AI]',
     replyStyle: 'PREFIX',
     filterMode: 'ALL',
@@ -697,6 +716,10 @@ function fillChatConfig(cfg) {
   setChecked('pbBridgeWatchOther', current.watchOtherPlayers);
   setChecked('pbBridgeIgnoreSelf', current.ignoreSelf);
   setChecked('pbBridgeIncludeSystem', current.includeSystemMessages);
+  setChecked('pbBridgeCaptureActionbar', current.captureActionbar);
+  setChecked('pbBridgeCaptureTitles', current.captureTitles);
+  setChecked('pbBridgeCaptureToasts', current.captureToasts);
+  setChecked('pbBridgeCaptureLocalChat', current.captureLocalChat);
   setValue('pbBridgeReplyPrefix', current.replyPrefix);
   setValue('pbBridgeReplyStyle', current.replyStyle);
   setValue('pbBridgeFilterMode', current.filterMode);
@@ -728,9 +751,10 @@ function renderPending(data) {
     row.className = 'pb-chat-row' + (item.system ? ' system' : '');
     const metaRow = document.createElement('div');
     metaRow.className = 'pb-chat-meta';
+    const kindBadge = item.kind && item.kind !== 'chat' ? `<span class="pb-chip mini">${item.kind}</span> ` : '';
     const badge = item.system ? '<span class="pb-chip mini">系统</span> ' : '';
     const time = item.time ? new Date(item.time).toLocaleString() : '';
-    metaRow.textContent = `${badge}${item.sender || '未知'} · ${time}`;
+    metaRow.textContent = `${kindBadge}${badge}${item.sender || '未知'} · ${time}`;
     const body = document.createElement('div');
     body.className = 'pb-chat-message';
     body.textContent = item.message || '';
@@ -757,9 +781,10 @@ function renderChatMessages(data) {
     row.className = 'pb-chat-row' + (item.system ? ' system' : '');
     const metaRow = document.createElement('div');
     metaRow.className = 'pb-chat-meta';
+    const kindBadge = item.kind && item.kind !== 'chat' ? `<span class="pb-chip mini">${item.kind}</span> ` : '';
     const badge = item.system ? '<span class="pb-chip mini">系统</span> ' : '';
     const time = item.time ? new Date(item.time).toLocaleString() : '';
-    metaRow.textContent = `${badge}#${item.id || 0} · ${item.sender || '未知'} · ${time}`;
+    metaRow.textContent = `${kindBadge}${badge}#${item.id || 0} · ${item.sender || '未知'} · ${time}`;
     const body = document.createElement('div');
     body.className = 'pb-chat-message';
     body.textContent = item.message || '';
@@ -803,6 +828,10 @@ async function saveChatConfig() {
     watchOtherPlayers: panelEl('pbBridgeWatchOther') ? panelEl('pbBridgeWatchOther').checked : true,
     ignoreSelf: panelEl('pbBridgeIgnoreSelf') ? panelEl('pbBridgeIgnoreSelf').checked : true,
     includeSystemMessages: panelEl('pbBridgeIncludeSystem') ? panelEl('pbBridgeIncludeSystem').checked : false,
+    captureActionbar: panelEl('pbBridgeCaptureActionbar') ? panelEl('pbBridgeCaptureActionbar').checked : true,
+    captureTitles: panelEl('pbBridgeCaptureTitles') ? panelEl('pbBridgeCaptureTitles').checked : true,
+    captureToasts: panelEl('pbBridgeCaptureToasts') ? panelEl('pbBridgeCaptureToasts').checked : false,
+    captureLocalChat: panelEl('pbBridgeCaptureLocalChat') ? panelEl('pbBridgeCaptureLocalChat').checked : true,
     replyPrefix: panelEl('pbBridgeReplyPrefix') ? panelEl('pbBridgeReplyPrefix').value.trim() : '[AI]',
     replyStyle: panelEl('pbBridgeReplyStyle') ? panelEl('pbBridgeReplyStyle').value : 'PREFIX',
     filterMode: panelEl('pbBridgeFilterMode') ? panelEl('pbBridgeFilterMode').value : 'ALL',
@@ -1045,6 +1074,10 @@ function buildPanel() {
     '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeWatchOther" checked><span>监听其他玩家</span></label></div>',
     '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeIgnoreSelf" checked><span>忽略本地自身消息</span></label></div>',
     '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeIncludeSystem"><span>包含系统消息</span></label></div>',
+    '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeCaptureActionbar"><span>捕获 Actionbar 提示</span></label></div>',
+    '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeCaptureTitles"><span>捕获标题/字幕</span></label></div>',
+    '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeCaptureToasts"><span>捕获 Toast 通知</span></label></div>',
+    '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeCaptureLocalChat"><span>捕获客户端本地聊天</span></label></div>',
     '<div class="pb-field"><label>AI 回复前缀</label><input id="pbBridgeReplyPrefix" placeholder="[AI]"></div>',
     '<div class="pb-field"><label>回复格式</label><select id="pbBridgeReplyStyle"><option value="PREFIX">[前缀] 消息</option><option value="PREFIX_AND_TARGET">[前缀] 目标: 消息</option></select></div>',
     '<div class="pb-field"><label>玩家过滤</label><select id="pbBridgeFilterMode"><option value="ALL">全部</option><option value="WHITELIST">白名单</option><option value="BLACKLIST">黑名单</option></select></div>',
@@ -1097,6 +1130,10 @@ function buildPanel() {
     pbBridgeWatchOther: page.querySelector('#pbBridgeWatchOther'),
     pbBridgeIgnoreSelf: page.querySelector('#pbBridgeIgnoreSelf'),
     pbBridgeIncludeSystem: page.querySelector('#pbBridgeIncludeSystem'),
+    pbBridgeCaptureActionbar: page.querySelector('#pbBridgeCaptureActionbar'),
+    pbBridgeCaptureTitles: page.querySelector('#pbBridgeCaptureTitles'),
+    pbBridgeCaptureToasts: page.querySelector('#pbBridgeCaptureToasts'),
+    pbBridgeCaptureLocalChat: page.querySelector('#pbBridgeCaptureLocalChat'),
     pbBridgeReplyPrefix: page.querySelector('#pbBridgeReplyPrefix'),
     pbBridgeReplyStyle: page.querySelector('#pbBridgeReplyStyle'),
     pbBridgeFilterMode: page.querySelector('#pbBridgeFilterMode'),
