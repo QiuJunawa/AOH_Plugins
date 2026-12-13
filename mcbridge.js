@@ -15,13 +15,6 @@ const bridgeCfg = {
   baseUrl: DEFAULTS.baseUrl,
   token: DEFAULTS.token,
   timeoutMs: DEFAULTS.timeoutMs,
-  pairId: '',
-  nonce: '',
-  hint: '',
-  sessionToken: '',
-  pairedAt: '',
-  callerId: '',
-  callerSource: '',
   chat: null
 };
 
@@ -40,8 +33,6 @@ const environment = {
   modVersion: pickRuntime('modVersion', 'mod_version'),
   layout: pickRuntime('layout', 'layout') || 'panel',
   session: pickRuntime('session', 'session'),
-  pair: pickRuntime('pair', 'pair'),
-  hint: pickRuntime('hint', 'hint'),
   bridge: pickRuntime('bridge', 'bridge'),
   snapshot: null
 };
@@ -60,7 +51,6 @@ function bridgeConfig() {
   return {
     baseUrl: normalizeBaseUrl(bridgeCfg.baseUrl || DEFAULTS.baseUrl),
     token: String(bridgeCfg.token || ''),
-    sessionToken: String(bridgeCfg.sessionToken || ''),
     timeoutMs: clampTimeout(bridgeCfg.timeoutMs)
   };
 }
@@ -73,13 +63,6 @@ async function loadStoredConfig() {
     if (parsed.baseUrl) bridgeCfg.baseUrl = String(parsed.baseUrl);
     if (parsed.token != null) bridgeCfg.token = String(parsed.token);
     if (parsed.timeoutMs != null) bridgeCfg.timeoutMs = clampTimeout(parsed.timeoutMs);
-    if (parsed.pairId != null) bridgeCfg.pairId = String(parsed.pairId);
-    if (parsed.nonce != null) bridgeCfg.nonce = String(parsed.nonce);
-    if (parsed.hint != null) bridgeCfg.hint = String(parsed.hint);
-    if (parsed.sessionToken != null) bridgeCfg.sessionToken = String(parsed.sessionToken);
-    if (parsed.pairedAt != null) bridgeCfg.pairedAt = String(parsed.pairedAt);
-    if (parsed.callerId != null) bridgeCfg.callerId = String(parsed.callerId);
-    if (parsed.callerSource != null) bridgeCfg.callerSource = String(parsed.callerSource);
     if (parsed.chat && typeof parsed.chat === 'object') bridgeCfg.chat = parsed.chat;
   } catch (e) {
     // 配置损坏或 VFS 不可用时保留默认值。
@@ -93,12 +76,6 @@ async function persistConfig(ctx) {
   }
 }
 
-const REQUESTED_CAPABILITIES = [
-  'host_fs', 'host_cmd',
-  'state', 'players', 'nearby_entities', 'block_at',
-  'chat', 'chat_reply', 'chat_pending', 'chat_flush', 'command', 'look', 'jump', 'attack', 'break_block', 'use', 'hotbar_slot'
-];
-
 function activeProfile() {
   const cfgData = (AgentAPI.cfg && AgentAPI.cfg.data) || {};
   return {
@@ -109,70 +86,12 @@ function activeProfile() {
   };
 }
 
-async function startPairing() {
-  if (!bridgeCfg.pairId) {
-    const started = await bridgeFetch('POST', '/auth/start', {
-      id: 'aoh-mcbridge',
-      name: 'AOH mcbridge',
-      capabilities: REQUESTED_CAPABILITIES
-    });
-    bridgeCfg.pairId = String(started.pairId || '');
-    bridgeCfg.nonce = String(started.nonce || '');
-    if (started.expiresAt) bridgeCfg.hint = String(started.expiresAt);
-    await persistConfig();
-  }
-  return { pairId: bridgeCfg.pairId, nonce: bridgeCfg.nonce };
-}
-
-async function verifyPairing(code) {
-  const verified = await bridgeFetch('POST', '/auth/verify', {
-    pairId: bridgeCfg.pairId,
-    nonce: bridgeCfg.nonce,
-    code: String(code || '').trim()
-  });
-  bridgeCfg.sessionToken = String(verified.sessionToken || '');
-  bridgeCfg.pairedAt = String(verified.expiresAt || '');
-  bridgeCfg.callerId = String(verified.id || '');
-  bridgeCfg.callerSource = String(verified.name || '');
-  await persistConfig();
-  return verified;
-}
-
-async function pushActiveCredential() {
-  return await bridgeFetch('POST', '/ai/credential', activeProfile());
-}
-
-async function completePairing(args) {
-  let code = args && args.code != null ? String(args.code).trim() : '';
-  if (!code) {
-    const promptInput = AgentAPI.prompt || (typeof prompt === 'function' ? prompt : null);
-    if (!promptInput) throw new Error('当前页面不支持输入配对码，请在模组命令中查看状态。');
-    code = String(promptInput(`输入游戏内 /mcbridge pair approve <pairId> 后显示的 6 位配对码${bridgeCfg.hint ? `（提示：${bridgeCfg.hint}）` : ''}：`) || '').trim();
-  }
-  if (!code) return '已取消配对。';
-
-  await startPairing();
-  const verified = await verifyPairing(code);
-  await pushActiveCredential();
-  return JSON.stringify({
-    paired: true,
-    id: verified.id,
-    name: verified.name,
-    capabilities: verified.capabilities,
-    note: '会话 Token 已缓存；游戏重启后需重新配对。'
-  }, null, 2);
-}
-
 loadStoredConfig();
 if (environment.bridge) bridgeCfg.baseUrl = normalizeBaseUrl(environment.bridge);
-if (environment.pair) bridgeCfg.pairId = environment.pair;
-if (environment.hint) bridgeCfg.hint = environment.hint;
 
 function authHeaders(c) {
   const headers = { Accept: 'application/json' };
-  if (c.sessionToken) {
-    headers.Authorization = 'Bearer ' + c.sessionToken;
-  } else if (c.token) {
+  if (c.token) {
     headers.Authorization = 'Bearer ' + c.token;
   }
   return headers;
@@ -228,10 +147,6 @@ async function bridgeFetch(method, path, body, unavailableAsResult) {
   }
 
   if (!resp.ok) {
-    if (resp.status === 401 && c.sessionToken) {
-      bridgeCfg.sessionToken = '';
-      persistConfig().catch(() => {});
-    }
     if (unavailableAsResult && resp.status === 501) {
       try {
         return await resp.json();
@@ -360,40 +275,6 @@ AgentAPI.defineTool('mcbridge_info', {
   return await bridgeFetch('GET', '/info');
 });
 
-AgentAPI.defineTool('mcbridge_pair_status', {
-  description: '查看 mcbridge 配对状态、桥接地址和已授权能力；不返回会话 Token 原文。',
-  parameters: { type: 'object', properties: {} }
-}, async () => {
-  const info = await bridgeFetch('GET', '/info');
-  const cfg = bridgeConfig();
-  return JSON.stringify({
-    paired: !!cfg.sessionToken,
-    baseUrl: cfg.baseUrl,
-    caller: info.caller || null,
-    available: !!info.available,
-    side: info.side,
-    sessionCached: !!cfg.sessionToken,
-    note: '未配对时先调用 mcbridge_pair，再在游戏内 /mcbridge pair list 查看待审批请求并用 /mcbridge pair approve <pairId> 审批。'
-  }, null, 2);
-});
-
-AgentAPI.defineTool('mcbridge_pair', {
-  description: '与 mcbridge 模组完成配对。无 code 时弹出输入框；配对成功后把当前 AI 预设推送到模组。',
-  parameters: {
-    type: 'object',
-    properties: {
-      code: { type: 'string', description: '可选：游戏内 /mcbridge pair approve <pairId> 显示的 6 位配对码。' }
-    }
-  }
-}, async (args) => completePairing(args));
-
-AgentAPI.defineTool('mcbridge_plugins', {
-  description: '读取 Java 模组已登记的插件身份清单；响应不包含 Token 原文。',
-  parameters: { type: 'object', properties: {} }
-}, async () => {
-  return await bridgeFetch('GET', '/plugins');
-});
-
 AgentAPI.defineTool('mcbridge_state', {
   description: '读取游戏状态快照：玩家位置、生命、饥饿、维度、背包、准星目标等；客户端与服务端返回字段不同。',
   parameters: { type: 'object', properties: {} }
@@ -463,38 +344,6 @@ AgentAPI.defineTool('mcbridge_action', {
     throw new Error('action 不能为空');
   }
   return await bridgeFetch('POST', '/action', { action: action, args: normalizeArgs(args) });
-});
-
-AgentAPI.defineTool('mcbridge_register', {
-  description: '在 Java 模组中登记或更新 AOH 插件身份、独立 Token 与动作能力清单。响应不回显 Token 原文。',
-  parameters: {
-    type: 'object',
-    properties: {
-      id: { type: 'string', description: '插件稳定标识，如 aoh-mcbridge' },
-      name: { type: 'string', description: '插件显示名称' },
-      token: { type: 'string', description: '插件独立 Bearer Token；留空则不更新现有 Token' },
-      trusted: { type: 'boolean', description: '是否标记为可信插件' },
-      capabilities: { type: 'array', items: { type: 'string' }, description: '允许调用的动作名清单' },
-      note: { type: 'string', description: '备注信息' }
-    },
-    required: ['id']
-  }
-}, async (args) => {
-  const id = String((args && args.id) || '').trim();
-  if (!id) {
-    throw new Error('插件 id 不能为空');
-  }
-  const capabilities = Array.isArray(args && args.capabilities)
-    ? args.capabilities.map(item => String(item))
-    : [];
-  return await bridgeFetch('POST', '/plugins/register', {
-    id: id,
-    name: String((args && args.name) || id),
-    token: String((args && args.token) || ''),
-    trusted: !!(args && args.trusted),
-    capabilities: capabilities,
-    note: String((args && args.note) || '')
-  });
 });
 
 AgentAPI.defineTool('mcbridge_agent_status', {
@@ -729,23 +578,6 @@ function panelMetaRow(label, value) {
   return row;
 }
 
-function renderPairStatus() {
-  const el = panelEl('pbBridgePairStatus');
-  if (!el) return;
-  const caller = bridgeCfg.sessionToken && bridgeCfg.callerId ? { id: bridgeCfg.callerId, source: bridgeCfg.callerSource } : null;
-  if (bridgeCfg.sessionToken) {
-    el.textContent = caller
-      ? `已配对：${caller.id || '—'}（${caller.source || '—'}），会话 Token 已缓存。`
-      : '已配对，会话 Token 已缓存。';
-    return;
-  }
-  if (bridgeCfg.pairId) {
-    el.textContent = '配对请求已发起，等待游戏内审批或输入配对码。';
-    return;
-  }
-  el.textContent = '尚未配对。发起配对后，在游戏内 /mcbridge pair list 查看请求，并用 /mcbridge pair approve <pairId> 审批。';
-}
-
 function renderConnection(snapshot) {
   bridgeCfg.connection = snapshot || null;
   const pill = panelEl('pbBridgeStatusPill');
@@ -812,7 +644,6 @@ function renderConnection(snapshot) {
   panelEl('pbBridgeBindSelect').value = snapshot.bindMode || 'LOOPBACK';
   panelEl('pbBridgeServerPort').value = snapshot.port || 25580;
   panelEl('pbBridgeAllowCors').checked = !!snapshot.allowCors;
-  renderPairStatus();
 }
 
 function fillPluginForm() {
@@ -1099,66 +930,6 @@ async function applyServerBinding() {
   }
 }
 
-async function startPanelPairing() {
-  try {
-    const started = await bridgeFetch('POST', '/auth/start', {
-      id: 'aoh-mcbridge',
-      name: 'AOH mcbridge',
-      capabilities: REQUESTED_CAPABILITIES
-    });
-    bridgeCfg.pairId = String(started.pairId || '');
-    bridgeCfg.nonce = String(started.nonce || '');
-    if (started.expiresAt) bridgeCfg.hint = String(started.expiresAt);
-    await persistConfig();
-    renderPairStatus();
-    panelToast('配对请求已发起，请在游戏内审批', 'ok');
-  } catch (e) {
-    panelError(e);
-  }
-}
-
-async function verifyPanelPairing() {
-  const codeInput = panelEl('pbBridgePairCode');
-  const code = codeInput ? codeInput.value.trim() : '';
-  if (!code) {
-    panelError('请输入游戏内配对码');
-    return;
-  }
-  if (!bridgeCfg.pairId || !bridgeCfg.nonce) {
-    panelError('请先发起配对');
-    return;
-  }
-  try {
-    const verified = await bridgeFetch('POST', '/auth/verify', {
-      pairId: bridgeCfg.pairId,
-      nonce: bridgeCfg.nonce,
-      code
-    });
-    bridgeCfg.sessionToken = String(verified.sessionToken || '');
-    bridgeCfg.pairedAt = String(verified.expiresAt || '');
-    bridgeCfg.callerId = verified.id || '';
-    bridgeCfg.callerSource = verified.name || '';
-    await persistConfig();
-    await refreshPanel();
-    panelToast('配对成功，会话 Token 已缓存', 'ok');
-  } catch (e) {
-    panelError(e);
-  }
-}
-
-async function clearPanelSession() {
-  bridgeCfg.sessionToken = '';
-  bridgeCfg.pairId = '';
-  bridgeCfg.nonce = '';
-  bridgeCfg.hint = '';
-  bridgeCfg.pairedAt = '';
-  bridgeCfg.callerId = '';
-  bridgeCfg.callerSource = '';
-  await persistConfig();
-  renderPairStatus();
-  panelToast('配对会话已清除', 'ok');
-}
-
 function onPanelShortcut(event) {
   const page = panelEl(PANEL_PAGE);
   if (!page || page.hidden) return;
@@ -1235,7 +1006,7 @@ function buildPanel() {
   page.className = 'page';
   page.hidden = true;
   page.innerHTML = [
-    '<header class="page-head"><div><h2>Bridge 连接</h2><p>查看 MC 模组桥接状态，配置本机/局域网地址、Token 与配对会话。</p></div>',
+    '<header class="page-head"><div><h2>Bridge 连接</h2><p>查看 MC 模组桥接状态，配置本机/局域网地址、Token 与服务端绑定。</p></div>',
     '<button class="pb-chip" id="pbBridgeRefresh" type="button">刷新</button></header>',
     '<div class="pb-body">',
     '<div class="pb-grid">',
@@ -1251,16 +1022,13 @@ function buildPanel() {
     '</div><div class="pb-field"><label>Bearer Token</label><input id="pbBridgeToken" type="password" placeholder="留空表示不修改；局域网访问必须配置主 Token 或插件 Token" autocomplete="off" spellcheck="false">',
     '<p>Token 只保存在当前页面 VFS 配置中，不会回显到日志或聊天。</p></div>',
     '<div class="pb-end"><button class="pb-chip" id="pbBridgeResetLocal" type="button">重置为本机</button><button class="pb-chip" id="pbBridgeTest" type="button">测试连接</button><button class="pb-chip primary" id="pbBridgeSave" type="button">保存配置</button></div></div>',
-    '<div class="pb-card"><h3>模组服务端绑定</h3><p>切换到 LAN 后，非回环设备必须携带有效 Token；保存会重启桥接服务并清空当前配对会话。</p><div class="pb-two-col">',
+    '<div class="pb-card"><h3>模组服务端绑定</h3><p>切换到 LAN 后，非回环设备必须携带有效 Token；应用后会重启桥接服务。</p><div class="pb-two-col">',
     '<div class="pb-field"><label>绑定模式</label><select id="pbBridgeBindSelect"><option value="LOOPBACK">LOOPBACK（仅本机）</option><option value="LAN">LAN（局域网可访问）</option></select></div>',
     '<div class="pb-field"><label>服务端口</label><input id="pbBridgeServerPort" type="number" min="1" max="65535" step="1" value="25580"></div>',
     '</div><div class="pb-two-col">',
     '<div class="pb-field"><label>主 Token（可选）</label><input id="pbBridgeMasterToken" type="password" placeholder="留空表示不修改主 Token" autocomplete="off" spellcheck="false"></div>',
     '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeAllowCors" checked><span>允许浏览器跨域调用（CORS）</span></label></div>',
     '</div><div class="pb-end"><button class="pb-chip primary" id="pbBridgeApply" type="button">应用并重启桥接</button></div></div>',
-    '<div class="pb-card"><h3>插件配对</h3><p>配对成功后会话 Token 会缓存到本页面；游戏重启后需要重新配对。</p><div class="pb-field"><label>配对状态</label><div id="pbBridgePairStatus">尚未查询</div></div>',
-    '<div class="pb-field"><label>游戏内配对码</label><input id="pbBridgePairCode" type="text" maxlength="8" placeholder="输入 /mcbridge pair approve 后显示的配对码" spellcheck="false"></div>',
-    '<div class="pb-end"><button class="pb-chip" id="pbBridgePairStart" type="button">发起配对</button><button class="pb-chip primary" id="pbBridgePairVerify" type="button">验证配对码</button><button class="pb-chip danger" id="pbBridgePairClear" type="button">清除会话</button></div></div>',
     '<div class="pb-card"><h3>聊天行为</h3><p>控制模组捕获哪些玩家/系统消息，以及 AI 回复的前缀格式。</p><div class="pb-two-col">',
     '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeChatEnabled" checked><span>启用聊天捕获</span></label></div>',
     '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeWatchOther" checked><span>监听其他玩家</span></label></div>',
@@ -1314,11 +1082,6 @@ function buildPanel() {
     pbBridgeMasterToken: page.querySelector('#pbBridgeMasterToken'),
     pbBridgeAllowCors: page.querySelector('#pbBridgeAllowCors'),
     pbBridgeApply: page.querySelector('#pbBridgeApply'),
-    pbBridgePairStatus: page.querySelector('#pbBridgePairStatus'),
-    pbBridgePairCode: page.querySelector('#pbBridgePairCode'),
-    pbBridgePairStart: page.querySelector('#pbBridgePairStart'),
-    pbBridgePairVerify: page.querySelector('#pbBridgePairVerify'),
-    pbBridgePairClear: page.querySelector('#pbBridgePairClear'),
     pbBridgeChatEnabled: page.querySelector('#pbBridgeChatEnabled'),
     pbBridgeWatchOther: page.querySelector('#pbBridgeWatchOther'),
     pbBridgeIgnoreSelf: page.querySelector('#pbBridgeIgnoreSelf'),
@@ -1351,9 +1114,6 @@ function buildPanel() {
   panelEls.pbBridgeSave.addEventListener('click', savePluginConfig);
   panelEls.pbBridgeResetLocal.addEventListener('click', resetLocal);
   panelEls.pbBridgeApply.addEventListener('click', applyServerBinding);
-  panelEls.pbBridgePairStart.addEventListener('click', startPanelPairing);
-  panelEls.pbBridgePairVerify.addEventListener('click', verifyPanelPairing);
-  panelEls.pbBridgePairClear.addEventListener('click', clearPanelSession);
   panelEls.pbBridgeChatSave.addEventListener('click', saveChatConfig);
   panelEls.pbBridgeChatRefresh.addEventListener('click', refreshChatPanel);
   panelEls.pbBridgeChatClear.addEventListener('click', clearChatMessages);
