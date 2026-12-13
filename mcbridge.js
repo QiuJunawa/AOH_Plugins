@@ -147,7 +147,7 @@ async function completePairing(args) {
   if (!code) {
     const promptInput = AgentAPI.prompt || (typeof prompt === 'function' ? prompt : null);
     if (!promptInput) throw new Error('当前页面不支持输入配对码，请在模组命令中查看状态。');
-    code = String(promptInput(`输入游戏内 /ai pair 显示的 6 位配对码${bridgeCfg.hint ? `（提示：${bridgeCfg.hint}）` : ''}：`) || '').trim();
+    code = String(promptInput(`输入游戏内 /mcbridge pair approve <pairId> 后显示的 6 位配对码${bridgeCfg.hint ? `（提示：${bridgeCfg.hint}）` : ''}：`) || '').trim();
   }
   if (!code) return '已取消配对。';
 
@@ -373,7 +373,7 @@ AgentAPI.defineTool('mcbridge_pair_status', {
     available: !!info.available,
     side: info.side,
     sessionCached: !!cfg.sessionToken,
-    note: '未配对时先调用 mcbridge_pair 输入游戏内显示的配对码。'
+    note: '未配对时先调用 mcbridge_pair，再在游戏内 /mcbridge pair list 查看待审批请求并用 /mcbridge pair approve <pairId> 审批。'
   }, null, 2);
 });
 
@@ -382,7 +382,7 @@ AgentAPI.defineTool('mcbridge_pair', {
   parameters: {
     type: 'object',
     properties: {
-      code: { type: 'string', description: '可选：游戏内 /ai pair 显示的 6 位配对码。' }
+      code: { type: 'string', description: '可选：游戏内 /mcbridge pair approve <pairId> 显示的 6 位配对码。' }
     }
   }
 }, async (args) => completePairing(args));
@@ -505,7 +505,7 @@ AgentAPI.defineTool('mcbridge_agent_status', {
 });
 
 AgentAPI.defineTool('mcbridge_sync_credential', {
-  description: '把 AOH 当前激活的 LLM 预设推送到 mcbridge 模组，供游戏内 /ai Agent 使用；响应不回传 Key 原文。',
+  description: '把 AOH 当前激活的 LLM 预设推送到 mcbridge 模组，供内置 Agent 运行时使用；响应不回传 Key 原文。',
   parameters: {
     type: 'object',
     properties: {
@@ -631,7 +631,7 @@ AgentAPI.defineTool('mcbridge_chat_config', {
       chatEnabled: { type: 'boolean', description: '是否启用聊天捕获。' },
       watchOtherPlayers: { type: 'boolean', description: '是否读取其他玩家消息。' },
       ignoreSelf: { type: 'boolean', description: '是否忽略本地玩家自身消息。' },
-      includeSystemMessages: { type: 'boolean', description: '是否包含系统/Overlay 消息。' },
+      includeSystemMessages: { type: 'boolean', description: '是否包含系统消息。' },
       replyPrefix: { type: 'string', description: 'AI 回复前缀，如 [AI]。' },
       replyStyle: { type: 'string', description: 'PREFIX 或 PREFIX_AND_TARGET。' },
       filterMode: { type: 'string', description: 'ALL、WHITELIST 或 BLACKLIST。' },
@@ -718,7 +718,7 @@ function renderPairStatus() {
     el.textContent = '配对请求已发起，等待游戏内审批或输入配对码。';
     return;
   }
-  el.textContent = '尚未配对。发起配对后，在游戏内 /ai pair 流程中审批。';
+  el.textContent = '尚未配对。发起配对后，在游戏内 /mcbridge pair list 查看请求，并用 /mcbridge pair approve <pairId> 审批。';
 }
 
 function renderConnection(snapshot) {
@@ -1156,7 +1156,7 @@ function buildPanel() {
     '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeAllowCors" checked><span>允许浏览器跨域调用（CORS）</span></label></div>',
     '</div><div class="pb-end"><button class="pb-chip primary" id="pbBridgeApply" type="button">应用并重启桥接</button></div></div>',
     '<div class="pb-card"><h3>插件配对</h3><p>配对成功后会话 Token 会缓存到本页面；游戏重启后需要重新配对。</p><div class="pb-field"><label>配对状态</label><div id="pbBridgePairStatus">尚未查询</div></div>',
-    '<div class="pb-field"><label>游戏内配对码</label><input id="pbBridgePairCode" type="text" maxlength="8" placeholder="输入 /ai pair 后显示的配对码" spellcheck="false"></div>',
+    '<div class="pb-field"><label>游戏内配对码</label><input id="pbBridgePairCode" type="text" maxlength="8" placeholder="输入 /mcbridge pair approve 后显示的配对码" spellcheck="false"></div>',
     '<div class="pb-end"><button class="pb-chip" id="pbBridgePairStart" type="button">发起配对</button><button class="pb-chip primary" id="pbBridgePairVerify" type="button">验证配对码</button><button class="pb-chip danger" id="pbBridgePairClear" type="button">清除会话</button></div></div>',
     '<div class="pb-card"><h3>聊天行为</h3><p>控制模组捕获哪些玩家/系统消息，以及 AI 回复的前缀格式。</p><div class="pb-two-col">',
     '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeChatEnabled" checked><span>启用聊天捕获</span></label></div>',
