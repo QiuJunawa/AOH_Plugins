@@ -21,7 +21,8 @@ const bridgeCfg = {
   sessionToken: '',
   pairedAt: '',
   callerId: '',
-  callerSource: ''
+  callerSource: '',
+  chat: null
 };
 
 const runtime = (AgentAPI && AgentAPI.runtime) || {};
@@ -79,6 +80,7 @@ async function loadStoredConfig() {
     if (parsed.pairedAt != null) bridgeCfg.pairedAt = String(parsed.pairedAt);
     if (parsed.callerId != null) bridgeCfg.callerId = String(parsed.callerId);
     if (parsed.callerSource != null) bridgeCfg.callerSource = String(parsed.callerSource);
+    if (parsed.chat && typeof parsed.chat === 'object') bridgeCfg.chat = parsed.chat;
   } catch (e) {
     // 配置损坏或 VFS 不可用时保留默认值。
   }
@@ -94,7 +96,7 @@ async function persistConfig(ctx) {
 const REQUESTED_CAPABILITIES = [
   'host_fs', 'host_cmd',
   'state', 'players', 'nearby_entities', 'block_at',
-  'chat', 'command', 'look', 'jump', 'attack', 'break_block', 'use', 'hotbar_slot'
+  'chat', 'chat_reply', 'command', 'look', 'jump', 'attack', 'break_block', 'use', 'hotbar_slot'
 ];
 
 function activeProfile() {
@@ -604,6 +606,68 @@ AgentAPI.defineTool('mcbridge_apply_connection', {
   return await bridgeFetch('POST', '/bridge/connection', body);
 });
 
+AgentAPI.defineTool('mcbridge_chat_messages', {
+  description: '读取模组捕获的聊天历史。AI 判断是否回应其他玩家消息前，先用这个工具拉取最近消息。',
+  parameters: {
+    type: 'object',
+    properties: {
+      since: { type: 'integer', description: '只返回 ID 大于该值的消息；默认 0。' },
+      limit: { type: 'integer', description: '最大返回条数，默认 50，范围 1~200。' }
+    }
+  }
+}, async (args) => {
+  const since = Number(args && args.since != null ? args.since : 0);
+  const limit = Number(args && args.limit != null ? args.limit : 50);
+  const query = '?since=' + encodeURIComponent(Math.max(0, since || 0))
+    + '&limit=' + encodeURIComponent(Math.min(200, Math.max(1, limit || 50)));
+  return await bridgeFetch('GET', '/chat/messages' + query);
+});
+
+AgentAPI.defineTool('mcbridge_chat_config', {
+  description: '读取或保存模组聊天行为：是否监听其他玩家、忽略自身消息、是否包含系统消息、AI 回复前缀、回复格式、玩家过滤名单和历史条数。',
+  parameters: {
+    type: 'object',
+    properties: {
+      chatEnabled: { type: 'boolean', description: '是否启用聊天捕获。' },
+      watchOtherPlayers: { type: 'boolean', description: '是否读取其他玩家消息。' },
+      ignoreSelf: { type: 'boolean', description: '是否忽略本地玩家自身消息。' },
+      includeSystemMessages: { type: 'boolean', description: '是否包含系统/Overlay 消息。' },
+      replyPrefix: { type: 'string', description: 'AI 回复前缀，如 [AI]。' },
+      replyStyle: { type: 'string', description: 'PREFIX 或 PREFIX_AND_TARGET。' },
+      filterMode: { type: 'string', description: 'ALL、WHITELIST 或 BLACKLIST。' },
+      filteredPlayers: { type: 'array', items: { type: 'string' }, description: '过滤玩家名单。' },
+      maxHistory: { type: 'integer', description: '最大保留消息条数，范围 10~2000。' }
+    }
+  }
+}, async (args) => {
+  if (!args || Object.keys(args).length === 0) {
+    return await bridgeFetch('GET', '/chat/config');
+  }
+  return await bridgeFetch('POST', '/chat/config', args);
+});
+
+AgentAPI.defineTool('mcbridge_chat_reply', {
+  description: '通过桥接发送一条带前缀的 AI 回复。模组会按客户端/服务端侧选择 chat 或 say 动作；回复内容必须明确、简短，不要冒充玩家身份。',
+  parameters: {
+    type: 'object',
+    properties: {
+      message: { type: 'string', description: 'AI 回复正文，必填。' },
+      target: { type: 'string', description: '可选：回复目标玩家名；仅 PREFIX_AND_TARGET 格式显示。' },
+      prefix: { type: 'string', description: '可选：覆盖默认回复前缀。' },
+      style: { type: 'string', description: '可选：PREFIX 或 PREFIX_AND_TARGET。' }
+    },
+    required: ['message']
+  }
+}, async (args) => {
+  const body = {
+    message: String((args && args.message) || '').trim()
+  };
+  if (args && args.target != null) body.target = String(args.target).trim();
+  if (args && args.prefix != null) body.prefix = String(args.prefix).trim();
+  if (args && args.style != null) body.style = String(args.style).trim();
+  return await bridgeFetch('POST', '/chat/reply', body);
+});
+
 /* ============================================================
    插件内置连接面板：远端 AOH 没有模组内置 bridgePage 时，由插件自己注入标签页。
    ============================================================ */
@@ -735,6 +799,141 @@ function fillPluginForm() {
   if (token) token.value = bridgeCfg.token;
 }
 
+function defaultChatConfig() {
+  return {
+    chatEnabled: true,
+    watchOtherPlayers: true,
+    ignoreSelf: true,
+    includeSystemMessages: false,
+    replyPrefix: '[AI]',
+    replyStyle: 'PREFIX',
+    filterMode: 'ALL',
+    filteredPlayers: [],
+    maxHistory: 200,
+    latestId: 0,
+    count: 0
+  };
+}
+
+function fillChatConfig(cfg) {
+  const current = Object.assign(defaultChatConfig(), bridgeCfg.chat || {}, cfg || {});
+  bridgeCfg.chat = current;
+  const setChecked = (id, value) => { const el = panelEl(id); if (el) el.checked = !!value; };
+  const setValue = (id, value) => { const el = panelEl(id); if (el) el.value = value == null ? '' : String(value); };
+
+  setChecked('pbBridgeChatEnabled', current.chatEnabled);
+  setChecked('pbBridgeWatchOther', current.watchOtherPlayers);
+  setChecked('pbBridgeIgnoreSelf', current.ignoreSelf);
+  setChecked('pbBridgeIncludeSystem', current.includeSystemMessages);
+  setValue('pbBridgeReplyPrefix', current.replyPrefix);
+  setValue('pbBridgeReplyStyle', current.replyStyle);
+  setValue('pbBridgeFilterMode', current.filterMode);
+  setValue('pbBridgeFilteredPlayers', Array.isArray(current.filteredPlayers) ? current.filteredPlayers.join(', ') : '');
+  setValue('pbBridgeMaxHistory', current.maxHistory);
+}
+
+function renderChatMessages(data) {
+  const list = panelEl('pbBridgeChatList');
+  const meta = panelEl('pbBridgeChatMeta');
+  if (!list || !meta) return;
+  const messages = Array.isArray(data && data.messages) ? data.messages : [];
+  meta.textContent = messages.length
+    ? `最近 ${messages.length} 条，最新 ID ${data.latestId || 0}`
+    : '暂无聊天记录';
+  list.innerHTML = '';
+  if (!messages.length) {
+    list.innerHTML = '<div class="pb-chat-empty">模组尚未捕获聊天消息。进入世界后发送消息，或刷新本面板。</div>';
+    return;
+  }
+  for (const item of messages.slice(-30).reverse()) {
+    const row = document.createElement('div');
+    row.className = 'pb-chat-row' + (item.system ? ' system' : '');
+    const metaRow = document.createElement('div');
+    metaRow.className = 'pb-chat-meta';
+    const badge = item.system ? '<span class="pb-chip mini">系统</span> ' : '';
+    const time = item.time ? new Date(item.time).toLocaleString() : '';
+    metaRow.textContent = `${badge}#${item.id || 0} · ${item.sender || '未知'} · ${time}`;
+    const body = document.createElement('div');
+    body.className = 'pb-chat-message';
+    body.textContent = item.message || '';
+    row.append(metaRow, body);
+    list.appendChild(row);
+  }
+}
+
+async function refreshChatPanel() {
+  try {
+    const config = await bridgeFetch('GET', '/chat/config');
+    fillChatConfig(config);
+    const messages = await bridgeFetch('GET', '/chat/messages?since=0&limit=50');
+    renderChatMessages(messages);
+  } catch (e) {
+    panelError(e);
+  }
+}
+
+async function saveChatConfig() {
+  const filteredText = panelEl('pbBridgeFilteredPlayers');
+  const maxHistory = Number(panelEl('pbBridgeMaxHistory') ? panelEl('pbBridgeMaxHistory').value : 200);
+  if (!Number.isFinite(maxHistory) || maxHistory < 10 || maxHistory > 2000) {
+    panelError('历史条数必须在 10 到 2000 之间');
+    return;
+  }
+  const body = {
+    chatEnabled: panelEl('pbBridgeChatEnabled') ? panelEl('pbBridgeChatEnabled').checked : true,
+    watchOtherPlayers: panelEl('pbBridgeWatchOther') ? panelEl('pbBridgeWatchOther').checked : true,
+    ignoreSelf: panelEl('pbBridgeIgnoreSelf') ? panelEl('pbBridgeIgnoreSelf').checked : true,
+    includeSystemMessages: panelEl('pbBridgeIncludeSystem') ? panelEl('pbBridgeIncludeSystem').checked : false,
+    replyPrefix: panelEl('pbBridgeReplyPrefix') ? panelEl('pbBridgeReplyPrefix').value.trim() : '[AI]',
+    replyStyle: panelEl('pbBridgeReplyStyle') ? panelEl('pbBridgeReplyStyle').value : 'PREFIX',
+    filterMode: panelEl('pbBridgeFilterMode') ? panelEl('pbBridgeFilterMode').value : 'ALL',
+    filteredPlayers: filteredText ? filteredText.value.split(',').map(s => s.trim()).filter(Boolean) : [],
+    maxHistory
+  };
+  try {
+    const saved = await bridgeFetch('POST', '/chat/config', body);
+    bridgeCfg.chat = Object.assign(defaultChatConfig(), saved);
+    await refreshChatPanel();
+    panelToast('聊天行为已保存', 'ok');
+  } catch (e) {
+    panelError(e);
+  }
+}
+
+async function sendChatReply() {
+  const messageInput = panelEl('pbBridgeReplyMessage');
+  const targetInput = panelEl('pbBridgeReplyTarget');
+  const prefixInput = panelEl('pbBridgeReplyPrefixOverride');
+  const styleSelect = panelEl('pbBridgeReplyStyle');
+  const message = messageInput ? messageInput.value.trim() : '';
+  if (!message) {
+    panelError('回复正文不能为空');
+    return;
+  }
+  const body = { message };
+  if (targetInput && targetInput.value.trim()) body.target = targetInput.value.trim();
+  if (prefixInput && prefixInput.value.trim()) body.prefix = prefixInput.value.trim();
+  if (styleSelect && styleSelect.value) body.style = styleSelect.value;
+  try {
+    await bridgeFetch('POST', '/chat/reply', body);
+    if (messageInput) messageInput.value = '';
+    await refreshChatPanel();
+    panelToast('AI 回复已发送', 'ok');
+  } catch (e) {
+    panelError(e);
+  }
+}
+
+async function clearChatMessages() {
+  try {
+    await bridgeFetch('POST', '/chat/clear', {});
+    await refreshChatPanel();
+    panelToast('聊天历史已清空', 'ok');
+  } catch (e) {
+    panelError(e);
+  }
+}
+
 async function refreshPanel() {
   await loadStoredConfig();
   fillPluginForm();
@@ -746,6 +945,7 @@ async function refreshPanel() {
     renderConnection(null);
     panelError(e);
   }
+  await refreshChatPanel();
 }
 
 async function testConnection() {
@@ -916,6 +1116,13 @@ function buildPanel() {
     `#${PANEL_PAGE} .pb-empty { border: 1px dashed var(--line-soft, #e5e5e5); border-radius: 8px; padding: 12px; font-size: 12px; color: var(--text-3, #777); background: var(--bg-soft, #fafafa); }`,
     `#${PANEL_PAGE} .pb-switch { display: flex; align-items: center; min-height: 34px; }`,
     `#${PANEL_PAGE} .pb-switch label { display: flex; align-items: center; gap: 8px; margin: 0; }`,
+    `#${PANEL_PAGE} .pb-chat-list { display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow: auto; margin-top: 8px; }`,
+    `#${PANEL_PAGE} .pb-chat-row { border: 1px solid var(--line-soft, #e5e5e5); border-radius: 10px; background: var(--bg-soft, #fafafa); padding: 8px 10px; }`,
+    `#${PANEL_PAGE} .pb-chat-row.system { border-style: dashed; opacity: 0.85; }`,
+    `#${PANEL_PAGE} .pb-chat-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-3, #777); margin-bottom: 4px; }`,
+    `#${PANEL_PAGE} .pb-chat-message { font-size: 12.5px; color: var(--text-2, #333); line-height: 1.6; overflow-wrap: anywhere; }`,
+    `#${PANEL_PAGE} .pb-chat-empty { border: 1px dashed var(--line-soft, #e5e5e5); border-radius: 8px; padding: 12px; font-size: 12px; color: var(--text-3, #777); }`,
+    `#${PANEL_PAGE} .pb-chip.mini { padding: 1px 7px; font-size: 10px; }`,
     `@media (max-width: 900px) { #${PANEL_PAGE} .pb-grid, #${PANEL_PAGE} .pb-two-col { grid-template-columns: 1fr; } #${PANEL_PAGE} .pb-meta { grid-template-columns: 1fr; } }`
   ].join('\n');
   document.head.appendChild(style);
@@ -951,6 +1158,22 @@ function buildPanel() {
     '<div class="pb-card"><h3>插件配对</h3><p>配对成功后会话 Token 会缓存到本页面；游戏重启后需要重新配对。</p><div class="pb-field"><label>配对状态</label><div id="pbBridgePairStatus">尚未查询</div></div>',
     '<div class="pb-field"><label>游戏内配对码</label><input id="pbBridgePairCode" type="text" maxlength="8" placeholder="输入 /ai pair 后显示的配对码" spellcheck="false"></div>',
     '<div class="pb-end"><button class="pb-chip" id="pbBridgePairStart" type="button">发起配对</button><button class="pb-chip primary" id="pbBridgePairVerify" type="button">验证配对码</button><button class="pb-chip danger" id="pbBridgePairClear" type="button">清除会话</button></div></div>',
+    '<div class="pb-card"><h3>聊天行为</h3><p>控制模组捕获哪些玩家/系统消息，以及 AI 回复的前缀格式。</p><div class="pb-two-col">',
+    '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeChatEnabled" checked><span>启用聊天捕获</span></label></div>',
+    '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeWatchOther" checked><span>监听其他玩家</span></label></div>',
+    '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeIgnoreSelf" checked><span>忽略本地自身消息</span></label></div>',
+    '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeIncludeSystem"><span>包含系统消息</span></label></div>',
+    '<div class="pb-field"><label>AI 回复前缀</label><input id="pbBridgeReplyPrefix" placeholder="[AI]"></div>',
+    '<div class="pb-field"><label>回复格式</label><select id="pbBridgeReplyStyle"><option value="PREFIX">[前缀] 消息</option><option value="PREFIX_AND_TARGET">[前缀] 目标: 消息</option></select></div>',
+    '<div class="pb-field"><label>玩家过滤</label><select id="pbBridgeFilterMode"><option value="ALL">全部</option><option value="WHITELIST">白名单</option><option value="BLACKLIST">黑名单</option></select></div>',
+    '<div class="pb-field"><label>过滤名单（逗号分隔）</label><input id="pbBridgeFilteredPlayers" placeholder="Steve, Alex"></div>',
+    '<div class="pb-field"><label>最大历史条数</label><input id="pbBridgeMaxHistory" type="number" min="10" max="2000" step="10" value="200"></div>',
+    '</div><div class="pb-end"><button class="pb-chip primary" id="pbBridgeChatSave" type="button">保存聊天行为</button></div></div>',
+    '<div class="pb-card"><h3>聊天历史与 AI 回复</h3><p id="pbBridgeChatMeta">尚未查询</p><div class="pb-chat-list" id="pbBridgeChatList"></div>',
+    '<div class="pb-field" style="margin-top:12px"><label>回复正文</label><input id="pbBridgeReplyMessage" placeholder="输入要发送给游戏内玩家的 AI 回复" spellcheck="false"></div><div class="pb-two-col">',
+    '<div class="pb-field"><label>目标玩家（可选）</label><input id="pbBridgeReplyTarget" placeholder="留空则不显示目标名"></div>',
+    '<div class="pb-field"><label>覆盖前缀（可选）</label><input id="pbBridgeReplyPrefixOverride" placeholder="留空使用配置前缀"></div>',
+    '</div><div class="pb-end"><button class="pb-chip" id="pbBridgeChatRefresh" type="button">刷新历史</button><button class="pb-chip danger" id="pbBridgeChatClear" type="button">清空历史</button><button class="pb-chip primary" id="pbBridgeReplySend" type="button">发送 AI 回复</button></div></div>',
     '</div>'
   ].join('\n');
   document.body.appendChild(page);
@@ -986,7 +1209,25 @@ function buildPanel() {
     pbBridgePairCode: page.querySelector('#pbBridgePairCode'),
     pbBridgePairStart: page.querySelector('#pbBridgePairStart'),
     pbBridgePairVerify: page.querySelector('#pbBridgePairVerify'),
-    pbBridgePairClear: page.querySelector('#pbBridgePairClear')
+    pbBridgePairClear: page.querySelector('#pbBridgePairClear'),
+    pbBridgeChatEnabled: page.querySelector('#pbBridgeChatEnabled'),
+    pbBridgeWatchOther: page.querySelector('#pbBridgeWatchOther'),
+    pbBridgeIgnoreSelf: page.querySelector('#pbBridgeIgnoreSelf'),
+    pbBridgeIncludeSystem: page.querySelector('#pbBridgeIncludeSystem'),
+    pbBridgeReplyPrefix: page.querySelector('#pbBridgeReplyPrefix'),
+    pbBridgeReplyStyle: page.querySelector('#pbBridgeReplyStyle'),
+    pbBridgeFilterMode: page.querySelector('#pbBridgeFilterMode'),
+    pbBridgeFilteredPlayers: page.querySelector('#pbBridgeFilteredPlayers'),
+    pbBridgeMaxHistory: page.querySelector('#pbBridgeMaxHistory'),
+    pbBridgeChatSave: page.querySelector('#pbBridgeChatSave'),
+    pbBridgeChatMeta: page.querySelector('#pbBridgeChatMeta'),
+    pbBridgeChatList: page.querySelector('#pbBridgeChatList'),
+    pbBridgeReplyMessage: page.querySelector('#pbBridgeReplyMessage'),
+    pbBridgeReplyTarget: page.querySelector('#pbBridgeReplyTarget'),
+    pbBridgeReplyPrefixOverride: page.querySelector('#pbBridgeReplyPrefixOverride'),
+    pbBridgeChatRefresh: page.querySelector('#pbBridgeChatRefresh'),
+    pbBridgeChatClear: page.querySelector('#pbBridgeChatClear'),
+    pbBridgeReplySend: page.querySelector('#pbBridgeReplySend')
   };
 
   panelEls.pbBridgeRefresh.addEventListener('click', refreshPanel);
@@ -997,6 +1238,10 @@ function buildPanel() {
   panelEls.pbBridgePairStart.addEventListener('click', startPanelPairing);
   panelEls.pbBridgePairVerify.addEventListener('click', verifyPanelPairing);
   panelEls.pbBridgePairClear.addEventListener('click', clearPanelSession);
+  panelEls.pbBridgeChatSave.addEventListener('click', saveChatConfig);
+  panelEls.pbBridgeChatRefresh.addEventListener('click', refreshChatPanel);
+  panelEls.pbBridgeChatClear.addEventListener('click', clearChatMessages);
+  panelEls.pbBridgeReplySend.addEventListener('click', sendChatReply);
 
   navBtn.addEventListener('click', openPanel);
 
