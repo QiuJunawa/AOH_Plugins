@@ -559,4 +559,43 @@ AgentAPI.defineTool('mcbridge_config', {
   };
 });
 
+AgentAPI.defineTool('mcbridge_connection', {
+  description: '查询 mcbridge 模组桥接连接快照：绑定模式、监听地址、端口、CORS、主 Token 是否已配置、局域网地址、游戏侧状态与调用者身份。',
+  parameters: { type: 'object', properties: {} }
+}, async () => {
+  return await bridgeFetch('GET', '/bridge/connection');
+});
+
+AgentAPI.defineTool('mcbridge_apply_connection', {
+  description: '修改 mcbridge 模组服务端绑定并重启桥接服务；仅回环调用者或主 Token 可操作。局域网模式下非回环设备必须携带有效 Token。',
+  parameters: {
+    type: 'object',
+    properties: {
+      bindMode: { type: 'string', description: 'LOOPBACK 仅本机；LAN 绑定 0.0.0.0 供局域网访问。' },
+      port: { type: 'number', description: '服务端口，范围 1~65535；缺省保留当前端口。' },
+      token: { type: 'string', description: '主 Bearer Token；留空表示不修改。' },
+      allowCors: { type: 'boolean', description: '是否允许浏览器跨域调用。' }
+    }
+  }
+}, async (args) => {
+  const body = {};
+  if (args && args.bindMode != null) {
+    body.bindMode = String(args.bindMode).trim();
+  }
+  if (args && args.port != null) {
+    const port = Number(args.port);
+    if (!Number.isFinite(port) || port < 1 || port > 65535) {
+      throw new Error('端口必须在 1 到 65535 之间');
+    }
+    body.port = port;
+  }
+  if (args && args.token != null) {
+    body.token = String(args.token).trim();
+  }
+  if (args && args.allowCors != null) {
+    body.allowCors = !!args.allowCors;
+  }
+  return await bridgeFetch('POST', '/bridge/connection', body);
+});
+
 AgentAPI.toast('mcbridge 插件已加载：已注册 Java 模组桥接工具');
