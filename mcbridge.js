@@ -122,6 +122,17 @@ function toolArgs(args) {
   return args && typeof args === 'object' && !Array.isArray(args) ? args : {};
 }
 
+function asToolResult(value) {
+  if (value == null) return '（无返回）';
+  if (typeof value === 'string') return value;
+  if (value instanceof Error) return value.message;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch (e) {
+    return String(value);
+  }
+}
+
 async function bridgeFetch(method, path, body, unavailableAsResult) {
   const c = bridgeConfig();
   const headers = authHeaders(c);
@@ -231,7 +242,7 @@ function registerHostTools(snapshot) {
         tool: modTool,
         args: toolArgs(args)
       });
-      return response.result;
+      return asToolResult(response.result);
     });
   }
 }
@@ -265,28 +276,28 @@ AgentAPI.defineTool('mcbridge_health', {
   description: '检查 Java 桥接模组是否在线、HTTP 端口是否可访问。用户询问 MC 模组连接状态时先用。',
   parameters: { type: 'object', properties: {} }
 }, async () => {
-  return await bridgeFetch('GET', '/health');
+  return asToolResult(await bridgeFetch('GET', '/health'));
 });
 
 AgentAPI.defineTool('mcbridge_info', {
   description: '读取 Java 桥接端信息：客户端/服务端、可用状态、监听模式、端口和工具清单。',
   parameters: { type: 'object', properties: {} }
 }, async () => {
-  return await bridgeFetch('GET', '/info');
+  return asToolResult(await bridgeFetch('GET', '/info'));
 });
 
 AgentAPI.defineTool('mcbridge_state', {
   description: '读取游戏状态快照：玩家位置、生命、饥饿、维度、背包、准星目标等；客户端与服务端返回字段不同。',
   parameters: { type: 'object', properties: {} }
 }, async () => {
-  return await bridgeFetch('GET', '/state');
+  return asToolResult(await bridgeFetch('GET', '/state'));
 });
 
 AgentAPI.defineTool('mcbridge_players', {
   description: '读取当前在线或客户端可见玩家列表。',
   parameters: { type: 'object', properties: {} }
 }, async () => {
-  return await bridgeFetch('GET', '/players');
+  return asToolResult(await bridgeFetch('GET', '/players'));
 });
 
 AgentAPI.defineTool('mcbridge_screenshot', {
@@ -295,7 +306,7 @@ AgentAPI.defineTool('mcbridge_screenshot', {
 }, async (args, ctx) => {
   const shot = await bridgeFetch('GET', '/screenshot', undefined, true);
   if (shot.ok === false || !shot.available) {
-    return { available: false, reason: shot.error || 'Screenshot is not available on this side.' };
+    return asToolResult({ available: false, reason: shot.error || 'Screenshot is not available on this side.' });
   }
 
   const dataUrl = String(shot.dataUrl || '');
@@ -306,20 +317,20 @@ AgentAPI.defineTool('mcbridge_screenshot', {
     const stamp = new Date().toISOString().replace(/[^0-9]/g, '');
     const path = '/mcbridge/screenshot-' + stamp + '.b64';
     await vfs.writeFile(path, base64);
-    return {
+    return asToolResult({
       saved: path,
       size: shot.size,
       contentType: shot.contentType,
       note: 'Base64 PNG 已写入 VFS，需解码为 .png；dataUrl 未回传模型以节省上下文。'
-    };
+    });
   }
 
-  return {
+  return asToolResult({
     size: shot.size,
     contentType: shot.contentType,
     dataUrl: dataUrl.slice(0, 4096),
     truncated: dataUrl.length > 4096
-  };
+  });
 });
 
 AgentAPI.defineTool('mcbridge_action', {
@@ -343,14 +354,14 @@ AgentAPI.defineTool('mcbridge_action', {
   if (!action) {
     throw new Error('action 不能为空');
   }
-  return await bridgeFetch('POST', '/action', { action: action, args: normalizeArgs(args) });
+  return asToolResult(await bridgeFetch('POST', '/action', { action: action, args: normalizeArgs(args) }));
 });
 
 AgentAPI.defineTool('mcbridge_agent_status', {
   description: '读取游戏内 Agent 的运行状态、模型来源、消息/工具计数与当前 FS/CMD 模式；响应不包含 API Key。',
   parameters: { type: 'object', properties: {} }
 }, async () => {
-  return await bridgeFetch('GET', '/agent/status');
+  return asToolResult(await bridgeFetch('GET', '/agent/status'));
 });
 
 AgentAPI.defineTool('mcbridge_sync_credential', {
@@ -372,7 +383,7 @@ AgentAPI.defineTool('mcbridge_sync_credential', {
     model: String((args && args.model) || cfg.model || '').trim(),
     temperature: Number((args && args.temperature != null) ? args.temperature : (cfg.temperature ?? 0.3))
   };
-  return await bridgeFetch('POST', '/ai/credential', body);
+  return asToolResult(await bridgeFetch('POST', '/ai/credential', body));
 });
 
 AgentAPI.defineTool('mcbridge_config', {
@@ -408,19 +419,19 @@ AgentAPI.defineTool('mcbridge_config', {
   await persistConfig(ctx);
 
   const current = bridgeConfig();
-  return {
+  return asToolResult({
     baseUrl: current.baseUrl,
     tokenConfigured: !!current.token,
     timeoutMs: current.timeoutMs,
     configPath: CONFIG_PATH
-  };
+  });
 });
 
 AgentAPI.defineTool('mcbridge_connection', {
   description: '查询 mcbridge 模组桥接连接快照：绑定模式、监听地址、端口、CORS、主 Token 是否已配置、局域网地址、游戏侧状态与调用者身份。',
   parameters: { type: 'object', properties: {} }
 }, async () => {
-  return await bridgeFetch('GET', '/bridge/connection');
+  return asToolResult(await bridgeFetch('GET', '/bridge/connection'));
 });
 
 AgentAPI.defineTool('mcbridge_apply_connection', {
@@ -452,7 +463,7 @@ AgentAPI.defineTool('mcbridge_apply_connection', {
   if (args && args.allowCors != null) {
     body.allowCors = !!args.allowCors;
   }
-  return await bridgeFetch('POST', '/bridge/connection', body);
+  return asToolResult(await bridgeFetch('POST', '/bridge/connection', body));
 });
 
 AgentAPI.defineTool('mcbridge_chat_messages', {
@@ -469,14 +480,14 @@ AgentAPI.defineTool('mcbridge_chat_messages', {
   const limit = Number(args && args.limit != null ? args.limit : 50);
   const query = '?since=' + encodeURIComponent(Math.max(0, since || 0))
     + '&limit=' + encodeURIComponent(Math.min(200, Math.max(1, limit || 50)));
-  return await bridgeFetch('GET', '/chat/messages' + query);
+  return asToolResult(await bridgeFetch('GET', '/chat/messages' + query));
 });
 
 AgentAPI.defineTool('mcbridge_chat_pending', {
   description: '读取缓冲模式下尚未打包发送的待处理聊天消息、条数、阈值和最旧时间；逐条模式下 pending 应为 0。',
   parameters: { type: 'object', properties: {} }
 }, async () => {
-  return await bridgeFetch('GET', '/chat/pending');
+  return asToolResult(await bridgeFetch('GET', '/chat/pending'));
 });
 
 AgentAPI.defineTool('mcbridge_chat_flush', {
@@ -490,7 +501,7 @@ AgentAPI.defineTool('mcbridge_chat_flush', {
 }, async (args) => {
   const body = {};
   if (args && args.reason != null) body.reason = String(args.reason).trim();
-  return await bridgeFetch('POST', '/chat/flush', body);
+  return asToolResult(await bridgeFetch('POST', '/chat/flush', body));
 });
 
 AgentAPI.defineTool('mcbridge_chat_config', {
@@ -515,9 +526,9 @@ AgentAPI.defineTool('mcbridge_chat_config', {
   }
 }, async (args) => {
   if (!args || Object.keys(args).length === 0) {
-    return await bridgeFetch('GET', '/chat/config');
+    return asToolResult(await bridgeFetch('GET', '/chat/config'));
   }
-  return await bridgeFetch('POST', '/chat/config', args);
+  return asToolResult(await bridgeFetch('POST', '/chat/config', args));
 });
 
 AgentAPI.defineTool('mcbridge_chat_reply', {
@@ -539,7 +550,7 @@ AgentAPI.defineTool('mcbridge_chat_reply', {
   if (args && args.target != null) body.target = String(args.target).trim();
   if (args && args.prefix != null) body.prefix = String(args.prefix).trim();
   if (args && args.style != null) body.style = String(args.style).trim();
-  return await bridgeFetch('POST', '/chat/reply', body);
+  return asToolResult(await bridgeFetch('POST', '/chat/reply', body));
 });
 
 /* ============================================================

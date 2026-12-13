@@ -47,7 +47,7 @@
     {
       "id": "mcbridge",
       "name": "MC Bridge 桥接",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "description": "通过本地 HTTP/JSON 调用 NeoForge Java 模组桥接：Bridge 连接面板、游戏状态、玩家、截图、动作、逐条/缓冲打包聊天历史捕获、待打包查看与手动打包、带前缀 AI 回复、服务端绑定与局域网连接控制，以及本机文件与跨终端命令工具。",
       "author": "qiujunawa",
       "tags": ["minecraft", "neoforge", "bridge", "agent", "offline", "chat"],
