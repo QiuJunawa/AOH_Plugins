@@ -399,6 +399,42 @@ AgentAPI.defineTool('mcbridge_remote_type', {
   return asToolResult(await bridgeFetch('POST', '/input/type', { text: String((args && args.text) || '') }));
 });
 
+AgentAPI.defineTool('mcbridge_remote_mouse', {
+  description: '向游戏客户端注入鼠标按键。button: 0 左键攻击 / 1 右键使用 / 2 中键拾取；state: down/up/tap。',
+  parameters: {
+    type: 'object',
+    properties: {
+      button: { type: 'integer', description: '鼠标按键：0 左，1 右，2 中。' },
+      state: { type: 'string', description: 'down / up / tap，默认 tap。' },
+      modifiers: { type: 'integer', description: '修饰键位掩码，默认 0。' }
+    },
+    required: ['button']
+  }
+}, async (args) => {
+  return asToolResult(await bridgeFetch('POST', '/input/mouse', {
+    button: Number((args && args.button) ?? 0),
+    state: String((args && args.state) || 'tap'),
+    modifiers: Number((args && args.modifiers) || 0)
+  }));
+});
+
+AgentAPI.defineTool('mcbridge_remote_look', {
+  description: '按视角增量转动玩家视角，dx/dy 为相对增量；用于摇杆或拖动画面转视角。',
+  parameters: {
+    type: 'object',
+    properties: {
+      dx: { type: 'number', description: '水平视角增量，正方向向右。' },
+      dy: { type: 'number', description: '垂直视角增量，正方向向下。' }
+    },
+    required: ['dx', 'dy']
+  }
+}, async (args) => {
+  return asToolResult(await bridgeFetch('POST', '/input/look', {
+    dx: Number((args && args.dx) ?? 0),
+    dy: Number((args && args.dy) ?? 0)
+  }));
+});
+
 AgentAPI.defineTool('mcbridge_action', {
   description: '调用 Java 模组桥接动作。客户端动作：chat、command、look、jump、attack、break_block、use、hotbar_slot、nearby_entities、block_at；服务端动作：command、say、nearby_entities、block_at。',
   parameters: {
@@ -952,8 +988,117 @@ async function flushPendingMessages(reason) {
 const remoteState = {
   timer: null,
   held: new Set(),
+  mouseHeld: new Set(),
+  moveKeys: new Set(),
+  lookLast: null,
   config: null
 };
+
+const wsState = {
+  socket: null,
+  connected: false,
+  reconnectTimer: null,
+  delay: 500,
+  manualStop: false
+};
+
+const REMOTE_PATHS = {
+  input_key: '/input/key',
+  input_type: '/input/type',
+  input_mouse: '/input/mouse',
+  input_look: '/input/look'
+};
+
+function wsEndpoint() {
+  const c = bridgeConfig();
+  let ws = c.baseUrl.replace(/^http/i, 'ws');
+  const sep = ws.includes('?') ? '&' : '?';
+  if (c.token) ws += sep + 'token=' + encodeURIComponent(c.token);
+  return ws + '/ws';
+}
+
+function connectWs() {
+  if (wsState.socket && (wsState.socket.readyState === WebSocket.OPEN || wsState.socket.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  wsState.manualStop = false;
+  let socket;
+  try {
+    socket = new WebSocket(wsEndpoint());
+  } catch (e) {
+    scheduleReconnect();
+    return;
+  }
+  wsState.socket = socket;
+  socket.onopen = () => {
+    wsState.connected = true;
+    wsState.delay = 500;
+    const pill = panelEl('pbBridgeFramePill');
+    if (pill) {
+      pill.textContent = '实时连接';
+      pill.className = 'pb-pill ok';
+    }
+  };
+  socket.onmessage = (ev) => {
+    let msg;
+    try {
+      msg = JSON.parse(ev.data);
+    } catch (e) {
+      return;
+    }
+    if (msg.type === 'frame') {
+      const img = panelEl('pbBridgeFrameImg');
+      const meta = panelEl('pbBridgeFrameMeta');
+      const dataUrl = 'data:' + (msg.mime || 'image/jpeg') + ';base64,' + (msg.data || '');
+      if (img) {
+        img.src = dataUrl;
+        img.hidden = false;
+      }
+      if (meta) meta.textContent = `实时帧 #${msg.seq} · ${new Date().toLocaleTimeString()}`;
+    } else if (msg.type === 'error') {
+      const meta = panelEl('pbBridgeFrameMeta');
+      if (meta) meta.textContent = '远端错误：' + (msg.message || '未知');
+    }
+  };
+  socket.onclose = () => {
+    wsState.connected = false;
+    wsState.socket = null;
+    if (!wsState.manualStop) scheduleReconnect();
+  };
+  socket.onerror = () => {
+    try { socket.close(); } catch (e) { /* already closed */ }
+  };
+}
+
+function scheduleReconnect() {
+  if (wsState.reconnectTimer) clearTimeout(wsState.reconnectTimer);
+  wsState.reconnectTimer = setTimeout(() => {
+    wsState.delay = Math.min(5000, wsState.delay * 2);
+    connectWs();
+  }, wsState.delay);
+}
+
+function disconnectWs() {
+  wsState.manualStop = true;
+  if (wsState.reconnectTimer) {
+    clearTimeout(wsState.reconnectTimer);
+    wsState.reconnectTimer = null;
+  }
+  const socket = wsState.socket;
+  wsState.socket = null;
+  wsState.connected = false;
+  if (socket) {
+    try { socket.close(); } catch (e) { /* already closed */ }
+  }
+}
+
+async function sendRemoteAction(action, args) {
+  if (wsState.connected && wsState.socket) {
+    wsState.socket.send(JSON.stringify({ action: action, args: args || {} }));
+    return { ok: true, transport: 'ws', action: action };
+  }
+  return bridgeFetch('POST', REMOTE_PATHS[action], args || {});
+}
 
 const REMOTE_KEY_ROWS = [
   [{ k: 'escape', l: 'Esc' }, { k: 'tab', l: 'Tab' }, { k: 'enter', l: 'Enter', w: 1.5 }, { k: 'backspace', l: '⌫', w: 1.5 }, { k: 'space', l: '空格', w: 2 }, { k: 'left_shift', l: 'Shift' }, { k: 'left_ctrl', l: 'Ctrl' }, { k: 'left_alt', l: 'Alt' }],
@@ -1026,6 +1171,9 @@ function stopFramePoll() {
 }
 
 async function pollFrame() {
+  if (wsState.connected) {
+    return;
+  }
   const img = panelEl('pbBridgeFrameImg');
   const meta = panelEl('pbBridgeFrameMeta');
   try {
@@ -1049,12 +1197,13 @@ async function pollFrame() {
 
 function startFramePoll() {
   stopFramePoll();
+  connectWs();
   pollFrame();
   const interval = Math.max(100, Math.min(5000, Number(panelEl('pbBridgeFrameInterval') ? panelEl('pbBridgeFrameInterval').value : 500)));
   remoteState.timer = setInterval(pollFrame, interval);
   const pill = panelEl('pbBridgeFramePill');
   if (pill) {
-    pill.textContent = '预览中';
+    pill.textContent = wsState.connected ? '实时连接' : '预览中';
     pill.className = 'pb-pill ok';
   }
 }
@@ -1062,7 +1211,7 @@ function startFramePoll() {
 async function pressRemoteKey(key) {
   remoteState.held.add(key);
   try {
-    await bridgeFetch('POST', '/input/key', { key, state: 'down' });
+    await sendRemoteAction('input_key', { key: key, state: 'down' });
   } catch (e) {
     remoteState.held.delete(key);
     panelError(e);
@@ -1072,7 +1221,105 @@ async function pressRemoteKey(key) {
 function releaseRemoteKey(key) {
   if (!remoteState.held.has(key)) return;
   remoteState.held.delete(key);
-  bridgeFetch('POST', '/input/key', { key, state: 'up' }).catch(panelError);
+  remoteState.moveKeys.delete(key);
+  sendRemoteAction('input_key', { key: key, state: 'up' }).catch(panelError);
+}
+
+async function pressRemoteMouse(button) {
+  remoteState.mouseHeld.add(button);
+  try {
+    await sendRemoteAction('input_mouse', { button: button, state: 'down' });
+  } catch (e) {
+    remoteState.mouseHeld.delete(button);
+    panelError(e);
+  }
+}
+
+function releaseRemoteMouse(button) {
+  if (!remoteState.mouseHeld.has(button)) return;
+  remoteState.mouseHeld.delete(button);
+  sendRemoteAction('input_mouse', { button: button, state: 'up' }).catch(panelError);
+}
+
+function bindRemoteMouseButton(btn, button) {
+  const release = () => releaseRemoteMouse(button);
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    if (btn.setPointerCapture) btn.setPointerCapture(e.pointerId);
+    pressRemoteMouse(button);
+  });
+  btn.addEventListener('pointerup', release);
+  btn.addEventListener('pointercancel', release);
+  btn.addEventListener('lostpointercapture', release);
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
+const MOVE_STICK_DEADZONE = 0.2;
+const LOOK_STICK_SPEED = 0.35;
+
+function moveStickUpdate(x, y) {
+  const dirs = [];
+  if (y < -MOVE_STICK_DEADZONE) dirs.push('forward');
+  if (y > MOVE_STICK_DEADZONE) dirs.push('back');
+  if (x < -MOVE_STICK_DEADZONE) dirs.push('left');
+  if (x > MOVE_STICK_DEADZONE) dirs.push('right');
+  for (const key of Array.from(remoteState.moveKeys)) {
+    if (!dirs.includes(key)) releaseRemoteKey(key);
+  }
+  for (const key of dirs) {
+    if (!remoteState.held.has(key)) pressRemoteKey(key);
+  }
+}
+
+function lookStickUpdate(x, y) {
+  const last = remoteState.lookLast || { x: 0, y: 0 };
+  const dx = (x - last.x) * LOOK_STICK_SPEED;
+  const dy = (y - last.y) * LOOK_STICK_SPEED;
+  remoteState.lookLast = { x: x, y: y };
+  if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+    sendRemoteAction('input_look', { dx: dx, dy: dy }).catch(panelError);
+  }
+}
+
+function bindJoystick(container, onMove, onRelease) {
+  if (!container) return;
+  const knob = container.querySelector('.pb-stick-knob');
+  const radius = container.clientWidth / 2;
+  let activePointer = null;
+
+  const apply = (clientX, clientY) => {
+    const rect = container.getBoundingClientRect();
+    let dx = (clientX - rect.left - radius) / radius;
+    let dy = (clientY - rect.top - radius) / radius;
+    const len = Math.hypot(dx, dy);
+    if (len > 1) { dx /= len; dy /= len; }
+    if (knob) {
+      knob.style.transform = `translate(${dx * (radius - 24)}px, ${dy * (radius - 24)}px)`;
+    }
+    onMove(dx, dy);
+  };
+
+  const reset = () => {
+    activePointer = null;
+    remoteState.lookLast = null;
+    if (knob) knob.style.transform = 'translate(0, 0)';
+    onRelease();
+  };
+
+  container.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    activePointer = e.pointerId;
+    if (container.setPointerCapture) container.setPointerCapture(e.pointerId);
+    apply(e.clientX, e.clientY);
+  });
+  container.addEventListener('pointermove', (e) => {
+    if (activePointer !== e.pointerId) return;
+    apply(e.clientX, e.clientY);
+  });
+  container.addEventListener('pointerup', reset);
+  container.addEventListener('pointercancel', reset);
+  container.addEventListener('lostpointercapture', reset);
+  container.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
 function bindRemoteKeyButton(btn, def) {
@@ -1135,7 +1382,7 @@ async function sendRemoteText() {
   const text = input ? input.value : '';
   if (!text) return;
   try {
-    await bridgeFetch('POST', '/input/type', { text });
+    await sendRemoteAction('input_type', { text: text });
     if (input) input.value = '';
     panelToast('文本已发送', 'ok');
   } catch (e) {
@@ -1227,9 +1474,14 @@ function onPanelShortcut(event) {
 
 function cleanupPanel() {
   stopFramePoll();
+  disconnectWs();
   for (const key of Array.from(remoteState.held)) {
     releaseRemoteKey(key);
   }
+  for (const button of Array.from(remoteState.mouseHeld)) {
+    releaseRemoteMouse(button);
+  }
+  remoteState.lookLast = null;
   document.removeEventListener('keydown', onPanelShortcut);
   if (panelObserver) {
     panelObserver.disconnect();
@@ -1300,6 +1552,12 @@ function buildPanel() {
     `#${PANEL_PAGE} .pb-key:active { filter: brightness(0.9); }`,
     `#${PANEL_PAGE} .pb-key-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }`,
     `#${PANEL_PAGE} .pb-key-actions .pb-key { flex: 0 1 auto; padding: 8px 12px; }`,
+    `#${PANEL_PAGE} .pb-joystick-row { display: flex; justify-content: space-between; gap: 12px; margin: 12px 0 4px; }`,
+    `#${PANEL_PAGE} .pb-joystick { position: relative; width: 112px; height: 112px; border: 1px solid var(--line, #ddd); border-radius: 50%; background: var(--panel-3, #f0f0f0); touch-action: none; user-select: none; display: flex; align-items: center; justify-content: center; }`,
+    `#${PANEL_PAGE} .pb-stick-knob { position: absolute; width: 46px; height: 46px; border-radius: 50%; background: var(--accent, #2f6fed); opacity: 0.9; pointer-events: none; }`,
+    `#${PANEL_PAGE} .pb-joystick span { position: absolute; bottom: 10px; font-size: 11px; color: var(--text-3, #777); pointer-events: none; }`,
+    `#${PANEL_PAGE} .pb-mouse-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }`,
+    `#${PANEL_PAGE} .pb-mouse-row .pb-key { flex: 0 1 auto; padding: 8px 12px; }`,
     `@media (max-width: 900px) { #${PANEL_PAGE} .pb-grid, #${PANEL_PAGE} .pb-two-col { grid-template-columns: 1fr; } #${PANEL_PAGE} .pb-meta { grid-template-columns: 1fr; } }`
   ].join('\n');
   document.head.appendChild(style);
@@ -1334,6 +1592,8 @@ function buildPanel() {
     '<p>手机端虚拟键盘注入到游戏客户端；动作键仍受模组游戏动作开关约束。</p>',
     '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeRemoteEnabled"><span>启用远端输入注入</span></label></div>',
     '<div class="pb-field" style="margin-top:10px"><label>文本输入（发送到当前聚焦输入框）</label><div class="pb-two-col"><input id="pbBridgeRemoteText" placeholder="聊天框/命令框文本" spellcheck="false"><button class="pb-chip primary" id="pbBridgeRemoteType" type="button">发送文本</button></div></div>',
+    '<div class="pb-joystick-row"><div class="pb-joystick" id="pbBridgeMoveStick"><div class="pb-stick-knob"></div><span>移动</span></div><div class="pb-joystick" id="pbBridgeLookStick"><div class="pb-stick-knob"></div><span>视角</span></div></div>',
+    '<div class="pb-mouse-row"><button class="pb-key action" id="pbBridgeMouseLeft" type="button">左键 攻击</button><button class="pb-key action" id="pbBridgeMouseRight" type="button">右键 使用</button><button class="pb-key" id="pbBridgeMouseMiddle" type="button">中键 拾取</button></div>',
     '<div id="pbBridgeKeyboard"></div></div>',
     '<div class="pb-card"><h3>插件连接配置</h3><div class="pb-two-col">',
     '<div class="pb-field"><label>桥接地址</label><input id="pbBridgeBaseUrl" placeholder="http://127.0.0.1:25580" spellcheck="false"></div>',
@@ -1446,6 +1706,11 @@ function buildPanel() {
     pbBridgeRemoteEnabled: page.querySelector('#pbBridgeRemoteEnabled'),
     pbBridgeRemoteText: page.querySelector('#pbBridgeRemoteText'),
     pbBridgeRemoteType: page.querySelector('#pbBridgeRemoteType'),
+    pbBridgeMoveStick: page.querySelector('#pbBridgeMoveStick'),
+    pbBridgeLookStick: page.querySelector('#pbBridgeLookStick'),
+    pbBridgeMouseLeft: page.querySelector('#pbBridgeMouseLeft'),
+    pbBridgeMouseRight: page.querySelector('#pbBridgeMouseRight'),
+    pbBridgeMouseMiddle: page.querySelector('#pbBridgeMouseMiddle'),
     pbBridgeKeyboard: page.querySelector('#pbBridgeKeyboard')
   };
 
@@ -1461,7 +1726,7 @@ function buildPanel() {
   panelEls.pbBridgeFlushPending.addEventListener('click', () => flushPendingMessages('panel'));
 
   panelEls.pbBridgeFrameStart.addEventListener('click', startFramePoll);
-  panelEls.pbBridgeFrameStop.addEventListener('click', stopFramePoll);
+  panelEls.pbBridgeFrameStop.addEventListener('click', () => { disconnectWs(); stopFramePoll(); });
   panelEls.pbBridgeFrameInterval.addEventListener('change', applyFramePrefs);
   panelEls.pbBridgeFrameScale.addEventListener('change', applyFramePrefs);
   panelEls.pbBridgeFrameQuality.addEventListener('change', applyFramePrefs);
@@ -1473,6 +1738,13 @@ function buildPanel() {
       sendRemoteText();
     }
   });
+  bindJoystick(panelEls.pbBridgeMoveStick, moveStickUpdate, () => {
+    for (const key of Array.from(remoteState.moveKeys)) releaseRemoteKey(key);
+  });
+  bindJoystick(panelEls.pbBridgeLookStick, lookStickUpdate, () => {});
+  bindRemoteMouseButton(panelEls.pbBridgeMouseLeft, 0);
+  bindRemoteMouseButton(panelEls.pbBridgeMouseRight, 1);
+  bindRemoteMouseButton(panelEls.pbBridgeMouseMiddle, 2);
   buildKeyboard();
 
   document.addEventListener('keydown', onPanelShortcut);
