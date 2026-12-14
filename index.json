@@ -47,12 +47,12 @@
     {
       "id": "mcbridge",
       "name": "MC Bridge 桥接",
-      "version": "0.7.3",
-      "description": "通过本地 HTTP/JSON 调用 NeoForge Java 模组桥接：Bridge 连接面板、游戏状态、玩家、截图、动作、逐条/缓冲打包聊天历史捕获、独立的 Actionbar/标题/Toast/本地聊天界面快照、待打包查看与手动打包、带前缀 AI 回复、服务端绑定与局域网连接控制，以及本机文件与跨终端命令工具。",
+      "version": "0.8.0",
+      "description": "通过本地 HTTP/JSON 调用 NeoForge Java 模组桥接：Bridge 连接面板、游戏状态、玩家、截图/画面预览、动作、逐条/缓冲打包聊天历史捕获、独立界面快照、远程虚拟键盘与文本注入、待打包查看与手动打包、带前缀 AI 回复、服务端绑定与局域网连接控制，以及本机文件与跨终端命令工具。",
       "author": "qiujunawa",
       "tags": ["minecraft", "neoforge", "bridge", "agent", "offline", "chat"],
       "file": "mcbridge.js",
-      "tools": ["mcbridge_open_panel", "mcbridge_health", "mcbridge_info", "mcbridge_connection", "mcbridge_apply_connection", "mcbridge_state", "mcbridge_overlay_state", "mcbridge_players", "mcbridge_screenshot", "mcbridge_action", "mcbridge_config", "mcbridge_agent_status", "mcbridge_sync_credential", "mcbridge_chat_messages", "mcbridge_chat_pending", "mcbridge_chat_flush", "mcbridge_chat_config", "mcbridge_chat_reply", "mcbridge_host_list_files", "mcbridge_host_read_file", "mcbridge_host_write_file", "mcbridge_host_append_file", "mcbridge_host_edit_file", "mcbridge_host_create_dir", "mcbridge_host_move_path", "mcbridge_host_delete_path", "mcbridge_host_search_files", "mcbridge_host_run_cmd"],
+      "tools": ["mcbridge_open_panel", "mcbridge_health", "mcbridge_info", "mcbridge_connection", "mcbridge_apply_connection", "mcbridge_state", "mcbridge_overlay_state", "mcbridge_players", "mcbridge_screenshot", "mcbridge_remote_config", "mcbridge_remote_key", "mcbridge_remote_type", "mcbridge_action", "mcbridge_config", "mcbridge_agent_status", "mcbridge_sync_credential", "mcbridge_chat_messages", "mcbridge_chat_pending", "mcbridge_chat_flush", "mcbridge_chat_config", "mcbridge_chat_reply", "mcbridge_host_list_files", "mcbridge_host_read_file", "mcbridge_host_write_file", "mcbridge_host_append_file", "mcbridge_host_edit_file", "mcbridge_host_create_dir", "mcbridge_host_move_path", "mcbridge_host_delete_path", "mcbridge_host_search_files", "mcbridge_host_run_cmd"],
       "homepage": "https://github.com/QiuJunawa/mcbridge-neoforge"
     }
   ]

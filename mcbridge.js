@@ -169,7 +169,7 @@ async function bridgeFetch(method, path, body, unavailableAsResult) {
     throw new Error(await readError(resp));
   }
 
-  if (path === '/screenshot') {
+  if (path === '/screenshot' || path.startsWith('/frame')) {
     const blob = await resp.blob();
     const dataUrl = await new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -179,7 +179,7 @@ async function bridgeFetch(method, path, body, unavailableAsResult) {
     });
     return {
       available: true,
-      contentType: resp.headers.get('content-type') || 'image/png',
+      contentType: resp.headers.get('content-type') || 'image/jpeg',
       size: blob.size,
       dataUrl: dataUrl
     };
@@ -346,6 +346,57 @@ AgentAPI.defineTool('mcbridge_screenshot', {
     truncated: dataUrl.length > 4096,
     note: visionNote
   });
+});
+
+AgentAPI.defineTool('mcbridge_remote_config', {
+  description: '读取或保存远端画面预览与输入注入配置：远程输入总开关、轮询间隔、缩放、JPEG 质量。',
+  parameters: {
+    type: 'object',
+    properties: {
+      remoteInputEnabled: { type: 'boolean', description: '是否允许远端按键/文本注入。' },
+      framePollIntervalMs: { type: 'integer', description: '面板画面轮询间隔毫秒，100~5000。' },
+      frameScale: { type: 'number', description: '画面缩放，0.25~1.0。' },
+      frameJpegQuality: { type: 'number', description: 'JPEG 质量，0.3~0.95。' }
+    }
+  }
+}, async (args) => {
+  const has = args && Object.keys(args).some((k) => args[k] != null);
+  if (has) {
+    return asToolResult(await bridgeFetch('POST', '/remote/config', args));
+  }
+  return asToolResult(await bridgeFetch('GET', '/remote/config'));
+});
+
+AgentAPI.defineTool('mcbridge_remote_key', {
+  description: '向游戏客户端注入按键。动作键：forward/back/left/right/jump/sneak/sprint/attack/use/inventory/drop/chat/command/pick_item/swap_offhand/player_list/toggle_perspective/fullscreen；编辑键：escape/tab/enter/backspace/space/left_shift/right_shift/left_ctrl/right_ctrl/left_alt/right_alt/left/right/up/down/caps_lock；单字符字母数字直接传字符。state: down/up/tap。',
+  parameters: {
+    type: 'object',
+    properties: {
+      key: { type: 'string', description: '按键名或单字符。' },
+      state: { type: 'string', description: 'down / up / tap，默认 tap。' },
+      modifiers: { type: 'integer', description: '修饰键位掩码，默认 0。' }
+    },
+    required: ['key']
+  }
+}, async (args) => {
+  return asToolResult(await bridgeFetch('POST', '/input/key', {
+    key: String((args && args.key) || ''),
+    state: String((args && args.state) || 'tap'),
+    modifiers: Number((args && args.modifiers) || 0)
+  }));
+});
+
+AgentAPI.defineTool('mcbridge_remote_type', {
+  description: '向当前聚焦的游戏输入框逐字符注入文本；无聚焦界面时不可用。',
+  parameters: {
+    type: 'object',
+    properties: {
+      text: { type: 'string', description: '要输入的文本。' }
+    },
+    required: ['text']
+  }
+}, async (args) => {
+  return asToolResult(await bridgeFetch('POST', '/input/type', { text: String((args && args.text) || '') }));
 });
 
 AgentAPI.defineTool('mcbridge_action', {
@@ -898,6 +949,200 @@ async function flushPendingMessages(reason) {
   }
 }
 
+const remoteState = {
+  timer: null,
+  held: new Set(),
+  config: null
+};
+
+const REMOTE_KEY_ROWS = [
+  [{ k: 'escape', l: 'Esc' }, { k: 'tab', l: 'Tab' }, { k: 'enter', l: 'Enter', w: 1.5 }, { k: 'backspace', l: '⌫', w: 1.5 }, { k: 'space', l: '空格', w: 2 }, { k: 'left_shift', l: 'Shift' }, { k: 'left_ctrl', l: 'Ctrl' }, { k: 'left_alt', l: 'Alt' }],
+  ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '='].map((c) => ({ k: c, l: c })),
+  ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'].map((c) => ({ k: c, l: c })),
+  ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'].map((c) => ({ k: c, l: c })),
+  ['z', 'x', 'c', 'v', 'b', 'n', 'm'].map((c) => ({ k: c, l: c }))
+];
+
+const REMOTE_ARROW_KEYS = [
+  { k: 'up', l: '↑' }, { k: 'left', l: '←' }, { k: 'down', l: '↓' }, { k: 'right', l: '→' }
+];
+
+const REMOTE_ACTION_KEYS = [
+  { k: 'forward', l: '前进' }, { k: 'back', l: '后退' }, { k: 'left', l: '左移' }, { k: 'right', l: '右移' },
+  { k: 'jump', l: '跳跃' }, { k: 'sneak', l: '潜行' }, { k: 'sprint', l: '疾跑' }, { k: 'attack', l: '攻击' },
+  { k: 'use', l: '使用' }, { k: 'inventory', l: '背包' }, { k: 'drop', l: '丢弃' }, { k: 'chat', l: '聊天' }
+];
+
+function fillRemoteConfig(cfg) {
+  if (!cfg) return;
+  const set = (id, v) => { const el = panelEl(id); if (el) el.checked = !!v; };
+  const val = (id, v) => { const el = panelEl(id); if (el) el.value = v == null ? '' : String(v); };
+  set('pbBridgeRemoteEnabled', cfg.remoteInputEnabled);
+  val('pbBridgeFrameInterval', cfg.framePollIntervalMs != null ? cfg.framePollIntervalMs : 500);
+  val('pbBridgeFrameScale', cfg.frameScale != null ? cfg.frameScale : 0.5);
+  val('pbBridgeFrameQuality', cfg.frameJpegQuality != null ? cfg.frameJpegQuality : 0.7);
+  const pill = panelEl('pbBridgeInputPill');
+  if (pill) {
+    pill.textContent = cfg.remoteInputEnabled ? '已启用' : '未启用';
+    pill.className = 'pb-pill ' + (cfg.remoteInputEnabled ? 'ok' : 'warn');
+  }
+}
+
+async function loadRemoteConfig() {
+  try {
+    remoteState.config = await bridgeFetch('GET', '/remote/config');
+    fillRemoteConfig(remoteState.config);
+  } catch (e) {
+    // 远端不可用时保留面板默认值，不阻断聊天面板刷新。
+  }
+}
+
+async function saveRemoteConfig() {
+  const body = {
+    remoteInputEnabled: panelEl('pbBridgeRemoteEnabled') ? panelEl('pbBridgeRemoteEnabled').checked : false,
+    framePollIntervalMs: Number(panelEl('pbBridgeFrameInterval') ? panelEl('pbBridgeFrameInterval').value : 500),
+    frameScale: Number(panelEl('pbBridgeFrameScale') ? panelEl('pbBridgeFrameScale').value : 0.5),
+    frameJpegQuality: Number(panelEl('pbBridgeFrameQuality') ? panelEl('pbBridgeFrameQuality').value : 0.7)
+  };
+  try {
+    remoteState.config = await bridgeFetch('POST', '/remote/config', body);
+    fillRemoteConfig(remoteState.config);
+    panelToast('远端输入与画面设置已保存', 'ok');
+  } catch (e) {
+    panelError(e);
+  }
+}
+
+function stopFramePoll() {
+  if (remoteState.timer) {
+    clearInterval(remoteState.timer);
+    remoteState.timer = null;
+  }
+  const pill = panelEl('pbBridgeFramePill');
+  if (pill) {
+    pill.textContent = '已停止';
+    pill.className = 'pb-pill warn';
+  }
+}
+
+async function pollFrame() {
+  const img = panelEl('pbBridgeFrameImg');
+  const meta = panelEl('pbBridgeFrameMeta');
+  try {
+    const scale = Number(panelEl('pbBridgeFrameScale') ? panelEl('pbBridgeFrameScale').value : 0.5);
+    const quality = Number(panelEl('pbBridgeFrameQuality') ? panelEl('pbBridgeFrameQuality').value : 0.7);
+    const query = '?scale=' + encodeURIComponent(scale) + '&quality=' + encodeURIComponent(quality) + '&format=jpeg';
+    const frame = await bridgeFetch('GET', '/frame' + query, undefined, true);
+    if (frame && frame.available && img) {
+      img.src = frame.dataUrl;
+      img.hidden = false;
+      if (meta) {
+        meta.textContent = `大小 ${(frame.size / 1024).toFixed(1)} KB · ${new Date().toLocaleTimeString()}`;
+      }
+    } else if (meta) {
+      meta.textContent = (frame && frame.error) || '当前侧不可用画面预览。';
+    }
+  } catch (e) {
+    if (meta) meta.textContent = '画面拉取失败：' + (e.message || e);
+  }
+}
+
+function startFramePoll() {
+  stopFramePoll();
+  pollFrame();
+  const interval = Math.max(100, Math.min(5000, Number(panelEl('pbBridgeFrameInterval') ? panelEl('pbBridgeFrameInterval').value : 500)));
+  remoteState.timer = setInterval(pollFrame, interval);
+  const pill = panelEl('pbBridgeFramePill');
+  if (pill) {
+    pill.textContent = '预览中';
+    pill.className = 'pb-pill ok';
+  }
+}
+
+async function pressRemoteKey(key) {
+  remoteState.held.add(key);
+  try {
+    await bridgeFetch('POST', '/input/key', { key, state: 'down' });
+  } catch (e) {
+    remoteState.held.delete(key);
+    panelError(e);
+  }
+}
+
+function releaseRemoteKey(key) {
+  if (!remoteState.held.has(key)) return;
+  remoteState.held.delete(key);
+  bridgeFetch('POST', '/input/key', { key, state: 'up' }).catch(panelError);
+}
+
+function bindRemoteKeyButton(btn, def) {
+  const release = () => releaseRemoteKey(def.k);
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    if (btn.setPointerCapture) btn.setPointerCapture(e.pointerId);
+    pressRemoteKey(def.k);
+  });
+  btn.addEventListener('pointerup', release);
+  btn.addEventListener('pointercancel', release);
+  btn.addEventListener('lostpointercapture', release);
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
+function buildKeyboard() {
+  const root = panelEl('pbBridgeKeyboard');
+  if (!root) return;
+  root.innerHTML = '';
+  const grid = document.createElement('div');
+  grid.className = 'pb-key-grid';
+  for (const row of REMOTE_KEY_ROWS) {
+    const rowEl = document.createElement('div');
+    rowEl.className = 'pb-key-row';
+    for (const def of row) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pb-key' + (def.w ? ' wide' : '');
+      btn.textContent = def.l;
+      bindRemoteKeyButton(btn, def);
+      rowEl.appendChild(btn);
+    }
+    grid.appendChild(rowEl);
+  }
+  const arrows = document.createElement('div');
+  arrows.className = 'pb-key-actions';
+  for (const def of REMOTE_ARROW_KEYS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pb-key';
+    btn.textContent = def.l;
+    bindRemoteKeyButton(btn, def);
+    arrows.appendChild(btn);
+  }
+  const actions = document.createElement('div');
+  actions.className = 'pb-key-actions';
+  for (const def of REMOTE_ACTION_KEYS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pb-key action';
+    btn.textContent = def.l;
+    bindRemoteKeyButton(btn, def);
+    actions.appendChild(btn);
+  }
+  root.append(grid, arrows, actions);
+}
+
+async function sendRemoteText() {
+  const input = panelEl('pbBridgeRemoteText');
+  const text = input ? input.value : '';
+  if (!text) return;
+  try {
+    await bridgeFetch('POST', '/input/type', { text });
+    if (input) input.value = '';
+    panelToast('文本已发送', 'ok');
+  } catch (e) {
+    panelError(e);
+  }
+}
+
 async function refreshPanel() {
   await loadStoredConfig();
   fillPluginForm();
@@ -910,6 +1155,7 @@ async function refreshPanel() {
     panelError(e);
   }
   await refreshChatPanel();
+  await loadRemoteConfig();
 }
 
 async function testConnection() {
@@ -980,6 +1226,10 @@ function onPanelShortcut(event) {
 }
 
 function cleanupPanel() {
+  stopFramePoll();
+  for (const key of Array.from(remoteState.held)) {
+    releaseRemoteKey(key);
+  }
   document.removeEventListener('keydown', onPanelShortcut);
   if (panelObserver) {
     panelObserver.disconnect();
@@ -1037,6 +1287,19 @@ function buildPanel() {
     `#${PANEL_PAGE} .pb-chat-message { font-size: 12.5px; color: var(--text-2, #333); line-height: 1.6; overflow-wrap: anywhere; }`,
     `#${PANEL_PAGE} .pb-chat-empty { border: 1px dashed var(--line-soft, #e5e5e5); border-radius: 8px; padding: 12px; font-size: 12px; color: var(--text-3, #777); }`,
     `#${PANEL_PAGE} .pb-chip.mini { padding: 1px 7px; font-size: 10px; }`,
+    `#${PANEL_PAGE} .pb-frame-wrap { display: flex; flex-direction: column; gap: 8px; }`,
+    `#${PANEL_PAGE} .pb-frame-img { width: 100%; border-radius: 10px; background: #111; aspect-ratio: 16 / 9; object-fit: contain; }`,
+    `#${PANEL_PAGE} .pb-frame-meta { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 12px; color: var(--text-3, #777); }`,
+    `#${PANEL_PAGE} .pb-frame-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }`,
+    `#${PANEL_PAGE} .pb-frame-controls input, #${PANEL_PAGE} .pb-frame-controls select { width: auto; min-width: 72px; }`,
+    `#${PANEL_PAGE} .pb-key-grid { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }`,
+    `#${PANEL_PAGE} .pb-key-row { display: flex; gap: 6px; }`,
+    `#${PANEL_PAGE} .pb-key { flex: 1; min-width: 0; border: 1px solid var(--line, #ddd); background: var(--panel-3, #f0f0f0); border-radius: 8px; padding: 10px 6px; font-size: 13px; color: var(--text-2, #333); touch-action: none; user-select: none; }`,
+    `#${PANEL_PAGE} .pb-key.wide { flex: 2; }`,
+    `#${PANEL_PAGE} .pb-key.action { background: var(--accent, #2f6fed); color: #fff; border-color: var(--accent, #2f6fed); }`,
+    `#${PANEL_PAGE} .pb-key:active { filter: brightness(0.9); }`,
+    `#${PANEL_PAGE} .pb-key-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }`,
+    `#${PANEL_PAGE} .pb-key-actions .pb-key { flex: 0 1 auto; padding: 8px 12px; }`,
     `@media (max-width: 900px) { #${PANEL_PAGE} .pb-grid, #${PANEL_PAGE} .pb-two-col { grid-template-columns: 1fr; } #${PANEL_PAGE} .pb-meta { grid-template-columns: 1fr; } }`
   ].join('\n');
   document.head.appendChild(style);
@@ -1056,6 +1319,22 @@ function buildPanel() {
     '<div class="pb-card"><h3>局域网地址</h3><p>绑定为 LAN 时，其他设备可用下面的地址访问；绑定为 LOOPBACK 时仅本机可访问。</p>',
     '<div class="pb-address-list" id="pbBridgeLanList"></div></div>',
     '</div>',
+    '<div class="pb-card"><h3>画面同步 <span class="pb-pill" id="pbBridgeFramePill">未开始</span></h3>',
+    '<div class="pb-frame-wrap">',
+    '<img class="pb-frame-img" id="pbBridgeFrameImg" alt="游戏画面预览" hidden>',
+    '<div class="pb-frame-meta" id="pbBridgeFrameMeta">尚未拉取画面。</div>',
+    '<div class="pb-frame-controls">',
+    '<button class="pb-chip primary" id="pbBridgeFrameStart" type="button">开始预览</button>',
+    '<button class="pb-chip" id="pbBridgeFrameStop" type="button">停止</button>',
+    '<label>间隔(ms)<input id="pbBridgeFrameInterval" type="number" min="100" max="5000" step="100" value="500"></label>',
+    '<label>缩放<select id="pbBridgeFrameScale"><option value="0.25">0.25</option><option value="0.5" selected>0.5</option><option value="0.75">0.75</option><option value="1">1.0</option></select></label>',
+    '<label>质量<input id="pbBridgeFrameQuality" type="number" min="0.3" max="0.95" step="0.05" value="0.7"></label>',
+    '</div></div></div>',
+    '<div class="pb-card"><h3>远程输入 <span class="pb-pill" id="pbBridgeInputPill">未启用</span></h3>',
+    '<p>手机端虚拟键盘注入到游戏客户端；动作键仍受模组游戏动作开关约束。</p>',
+    '<div class="pb-switch"><label><input type="checkbox" id="pbBridgeRemoteEnabled"><span>启用远端输入注入</span></label></div>',
+    '<div class="pb-field" style="margin-top:10px"><label>文本输入（发送到当前聚焦输入框）</label><div class="pb-two-col"><input id="pbBridgeRemoteText" placeholder="聊天框/命令框文本" spellcheck="false"><button class="pb-chip primary" id="pbBridgeRemoteType" type="button">发送文本</button></div></div>',
+    '<div id="pbBridgeKeyboard"></div></div>',
     '<div class="pb-card"><h3>插件连接配置</h3><div class="pb-two-col">',
     '<div class="pb-field"><label>桥接地址</label><input id="pbBridgeBaseUrl" placeholder="http://127.0.0.1:25580" spellcheck="false"></div>',
     '<div class="pb-field"><label>请求超时（毫秒）</label><input id="pbBridgeTimeout" type="number" min="500" max="120000" step="500" value="5000"></div>',
@@ -1154,7 +1433,20 @@ function buildPanel() {
     pbBridgeReplyPrefixOverride: page.querySelector('#pbBridgeReplyPrefixOverride'),
     pbBridgeChatRefresh: page.querySelector('#pbBridgeChatRefresh'),
     pbBridgeChatClear: page.querySelector('#pbBridgeChatClear'),
-    pbBridgeReplySend: page.querySelector('#pbBridgeReplySend')
+    pbBridgeReplySend: page.querySelector('#pbBridgeReplySend'),
+    pbBridgeFramePill: page.querySelector('#pbBridgeFramePill'),
+    pbBridgeFrameImg: page.querySelector('#pbBridgeFrameImg'),
+    pbBridgeFrameMeta: page.querySelector('#pbBridgeFrameMeta'),
+    pbBridgeFrameStart: page.querySelector('#pbBridgeFrameStart'),
+    pbBridgeFrameStop: page.querySelector('#pbBridgeFrameStop'),
+    pbBridgeFrameInterval: page.querySelector('#pbBridgeFrameInterval'),
+    pbBridgeFrameScale: page.querySelector('#pbBridgeFrameScale'),
+    pbBridgeFrameQuality: page.querySelector('#pbBridgeFrameQuality'),
+    pbBridgeInputPill: page.querySelector('#pbBridgeInputPill'),
+    pbBridgeRemoteEnabled: page.querySelector('#pbBridgeRemoteEnabled'),
+    pbBridgeRemoteText: page.querySelector('#pbBridgeRemoteText'),
+    pbBridgeRemoteType: page.querySelector('#pbBridgeRemoteType'),
+    pbBridgeKeyboard: page.querySelector('#pbBridgeKeyboard')
   };
 
   panelEls.pbBridgeRefresh.addEventListener('click', refreshPanel);
@@ -1167,6 +1459,21 @@ function buildPanel() {
   panelEls.pbBridgeChatClear.addEventListener('click', clearChatMessages);
   panelEls.pbBridgeReplySend.addEventListener('click', sendChatReply);
   panelEls.pbBridgeFlushPending.addEventListener('click', () => flushPendingMessages('panel'));
+
+  panelEls.pbBridgeFrameStart.addEventListener('click', startFramePoll);
+  panelEls.pbBridgeFrameStop.addEventListener('click', stopFramePoll);
+  panelEls.pbBridgeFrameInterval.addEventListener('change', applyFramePrefs);
+  panelEls.pbBridgeFrameScale.addEventListener('change', applyFramePrefs);
+  panelEls.pbBridgeFrameQuality.addEventListener('change', applyFramePrefs);
+  panelEls.pbBridgeRemoteEnabled.addEventListener('change', saveRemoteConfig);
+  panelEls.pbBridgeRemoteType.addEventListener('click', sendRemoteText);
+  panelEls.pbBridgeRemoteText.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      sendRemoteText();
+    }
+  });
+  buildKeyboard();
 
   document.addEventListener('keydown', onPanelShortcut);
 
