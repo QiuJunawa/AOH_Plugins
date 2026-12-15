@@ -169,17 +169,17 @@ async function bridgeFetch(method, path, body, unavailableAsResult) {
     throw new Error(await readError(resp));
   }
 
-  if (path === '/screenshot') {
+  if (path.startsWith('/screenshot') || path.startsWith('/frame')) {
     const blob = await resp.blob();
     const dataUrl = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result);
-      reader.onerror = () => reject(reader.error || new Error('截图读取失败'));
+      reader.onerror = () => reject(reader.error || new Error('画面读取失败'));
       reader.readAsDataURL(blob);
     });
     return {
       available: true,
-      contentType: resp.headers.get('content-type') || 'image/png',
+      contentType: resp.headers.get('content-type') || 'image/jpeg',
       size: blob.size,
       dataUrl: dataUrl
     };
@@ -341,6 +341,55 @@ AgentAPI.defineTool('mcbridge_screenshot', {
   return asToolResult({
     size: shot.size,
     contentType: shot.contentType,
+    visionSupported,
+    dataUrl: dataUrl.slice(0, 4096),
+    truncated: dataUrl.length > 4096,
+    note: visionNote
+  });
+});
+
+AgentAPI.defineTool('mcbridge_frame', {
+  description: '获取一帧客户端 JPEG 预览画面（低延迟）。只有宿主/模型支持视觉输入时帧才能被 AI 直接查看；服务端无帧缓冲时模组返回不可用。可传 scale（0.25~1）、quality（0.3~0.95）。',
+  parameters: {
+    type: 'object',
+    properties: {
+      scale: { type: 'number', description: '画面缩放比例，0.25 到 1。' },
+      quality: { type: 'number', description: 'JPEG 质量，0.3 到 0.95。' }
+    }
+  }
+}, async (args, ctx) => {
+  const scale = Number(args && args.scale != null ? args.scale : 0.5);
+  const quality = Number(args && args.quality != null ? args.quality : 0.7);
+  const query = '?scale=' + encodeURIComponent(scale) + '&quality=' + encodeURIComponent(quality) + '&format=jpeg';
+  const frame = await bridgeFetch('GET', '/frame' + query, undefined, true);
+  if (frame.ok === false || !frame.available) {
+    return asToolResult({ available: false, reason: frame.error || 'Frame is not available on this side.' });
+  }
+
+  const dataUrl = String(frame.dataUrl || '');
+  const base64 = dataUrl.split(',')[1] || '';
+  const vfs = ctx && ctx.VFS;
+  const visionSupported = environment.vision;
+  const visionNote = visionSupported
+    ? 'Base64 JPEG 已写入 VFS，需解码为 .jpg；当前宿主已声明视觉输入支持。'
+    : '当前宿主/模型未声明视觉输入支持，模型不能直接查看帧；需在支持图片输入的宿主中打开 VFS 图片。';
+
+  if (base64 && vfs && typeof vfs.writeFile === 'function') {
+    const stamp = new Date().toISOString().replace(/[^0-9]/g, '');
+    const path = '/mcbridge/frame-' + stamp + '.b64';
+    await vfs.writeFile(path, base64);
+    return asToolResult({
+      saved: path,
+      size: frame.size,
+      contentType: frame.contentType,
+      visionSupported,
+      note: visionNote
+    });
+  }
+
+  return asToolResult({
+    size: frame.size,
+    contentType: frame.contentType,
     visionSupported,
     dataUrl: dataUrl.slice(0, 4096),
     truncated: dataUrl.length > 4096,
@@ -898,6 +947,151 @@ async function flushPendingMessages(reason) {
   }
 }
 
+const remoteState = {
+  timer: null
+};
+
+const wsState = {
+  socket: null,
+  connected: false,
+  reconnectTimer: null,
+  delay: 500,
+  manualStop: false
+};
+
+function wsEndpoint() {
+  const c = bridgeConfig();
+  let ws = c.baseUrl.replace(/^http/i, 'ws');
+  const sep = ws.includes('?') ? '&' : '?';
+  if (c.token) ws += sep + 'token=' + encodeURIComponent(c.token);
+  return ws + '/ws';
+}
+
+function connectWs() {
+  if (wsState.socket && (wsState.socket.readyState === WebSocket.OPEN || wsState.socket.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  wsState.manualStop = false;
+  let socket;
+  try {
+    socket = new WebSocket(wsEndpoint());
+  } catch (e) {
+    scheduleReconnect();
+    return;
+  }
+  wsState.socket = socket;
+  socket.onopen = () => {
+    wsState.connected = true;
+    wsState.delay = 500;
+    const pill = panelEl('pbBridgeFramePill');
+    if (pill) {
+      pill.textContent = '实时连接';
+      pill.className = 'pb-pill ok';
+    }
+  };
+  socket.onmessage = (ev) => {
+    let msg;
+    try {
+      msg = JSON.parse(ev.data);
+    } catch (e) {
+      return;
+    }
+    if (msg.type === 'frame') {
+      const img = panelEl('pbBridgeFrameImg');
+      const meta = panelEl('pbBridgeFrameMeta');
+      const dataUrl = 'data:' + (msg.mime || 'image/jpeg') + ';base64,' + (msg.data || '');
+      if (img) {
+        img.src = dataUrl;
+        img.hidden = false;
+      }
+      if (meta) meta.textContent = `实时帧 #${msg.seq} · ${new Date().toLocaleTimeString()}`;
+    } else if (msg.type === 'error') {
+      const meta = panelEl('pbBridgeFrameMeta');
+      if (meta) meta.textContent = '远端错误：' + (msg.message || '未知');
+    }
+  };
+  socket.onclose = () => {
+    wsState.connected = false;
+    wsState.socket = null;
+    if (!wsState.manualStop) scheduleReconnect();
+  };
+  socket.onerror = () => {
+    try { socket.close(); } catch (e) { /* already closed */ }
+  };
+}
+
+function scheduleReconnect() {
+  if (wsState.reconnectTimer) clearTimeout(wsState.reconnectTimer);
+  wsState.reconnectTimer = setTimeout(() => {
+    wsState.delay = Math.min(5000, wsState.delay * 2);
+    connectWs();
+  }, wsState.delay);
+}
+
+function disconnectWs() {
+  wsState.manualStop = true;
+  if (wsState.reconnectTimer) {
+    clearTimeout(wsState.reconnectTimer);
+    wsState.reconnectTimer = null;
+  }
+  const socket = wsState.socket;
+  wsState.socket = null;
+  wsState.connected = false;
+  if (socket) {
+    try { socket.close(); } catch (e) { /* already closed */ }
+  }
+}
+
+function stopFramePoll() {
+  if (remoteState.timer) {
+    clearInterval(remoteState.timer);
+    remoteState.timer = null;
+  }
+  const pill = panelEl('pbBridgeFramePill');
+  if (pill) {
+    pill.textContent = '已停止';
+    pill.className = 'pb-pill warn';
+  }
+}
+
+async function pollFrame() {
+  if (wsState.connected) {
+    return;
+  }
+  const img = panelEl('pbBridgeFrameImg');
+  const meta = panelEl('pbBridgeFrameMeta');
+  try {
+    const scale = Number(panelEl('pbBridgeFrameScale') ? panelEl('pbBridgeFrameScale').value : 0.5);
+    const quality = Number(panelEl('pbBridgeFrameQuality') ? panelEl('pbBridgeFrameQuality').value : 0.7);
+    const query = '?scale=' + encodeURIComponent(scale) + '&quality=' + encodeURIComponent(quality) + '&format=jpeg';
+    const frame = await bridgeFetch('GET', '/frame' + query, undefined, true);
+    if (frame && frame.available && img) {
+      img.src = frame.dataUrl;
+      img.hidden = false;
+      if (meta) {
+        meta.textContent = `大小 ${(frame.size / 1024).toFixed(1)} KB · ${new Date().toLocaleTimeString()}`;
+      }
+    } else if (meta) {
+      meta.textContent = (frame && frame.error) || '当前侧不可用画面预览。';
+    }
+  } catch (e) {
+    if (meta) meta.textContent = '画面拉取失败：' + (e.message || e);
+  }
+}
+
+function startFramePoll() {
+  stopFramePoll();
+  connectWs();
+  pollFrame();
+  const interval = Math.max(100, Math.min(5000, Number(panelEl('pbBridgeFrameInterval') ? panelEl('pbBridgeFrameInterval').value : 500)));
+  remoteState.timer = setInterval(pollFrame, interval);
+  const pill = panelEl('pbBridgeFramePill');
+  if (pill) {
+    pill.textContent = wsState.connected ? '实时连接' : '预览中';
+    pill.className = 'pb-pill ok';
+  }
+}
+
 async function refreshPanel() {
   await loadStoredConfig();
   fillPluginForm();
@@ -980,6 +1174,11 @@ function onPanelShortcut(event) {
 }
 
 function cleanupPanel() {
+  if (remoteState.timer) {
+    clearInterval(remoteState.timer);
+    remoteState.timer = null;
+  }
+  disconnectWs();
   document.removeEventListener('keydown', onPanelShortcut);
   if (panelObserver) {
     panelObserver.disconnect();
@@ -1027,6 +1226,8 @@ function buildPanel() {
     `#${PANEL_PAGE} .pb-address-list { display: flex; flex-direction: column; gap: 7px; margin-top: 10px; }`,
     `#${PANEL_PAGE} .pb-address-row { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line-soft, #e5e5e5); border-radius: 8px; background: var(--bg-soft, #fafafa); padding: 8px 10px; }`,
     `#${PANEL_PAGE} .pb-address-row code { flex: 1; min-width: 0; font: 12px ui-monospace, monospace; color: var(--text-2, #333); overflow-wrap: anywhere; }`,
+    `#${PANEL_PAGE} .pb-frame-wrap { border: 1px solid var(--line-soft, #e5e5e5); border-radius: 10px; background: var(--bg-soft, #fafafa); padding: 8px; }`,
+    `#${PANEL_PAGE} .pb-frame-wrap img { display: block; width: 100%; height: auto; border-radius: 6px; }`,
     `#${PANEL_PAGE} .pb-empty { border: 1px dashed var(--line-soft, #e5e5e5); border-radius: 8px; padding: 12px; font-size: 12px; color: var(--text-3, #777); background: var(--bg-soft, #fafafa); }`,
     `#${PANEL_PAGE} .pb-switch { display: flex; align-items: center; min-height: 34px; }`,
     `#${PANEL_PAGE} .pb-switch label { display: flex; align-items: center; gap: 8px; margin: 0; }`,
@@ -1056,6 +1257,15 @@ function buildPanel() {
     '<div class="pb-card"><h3>局域网地址</h3><p>绑定为 LAN 时，其他设备可用下面的地址访问；绑定为 LOOPBACK 时仅本机可访问。</p>',
     '<div class="pb-address-list" id="pbBridgeLanList"></div></div>',
     '</div>',
+    '<div class="pb-card"><h3>实时画面 <span class="pb-pill" id="pbBridgeFramePill">未开始</span></h3>',
+    '<p>WebSocket 推送游戏画面；WS 未连接时按间隔回退到 HTTP 拉取。点击开始后打开实时预览。</p>',
+    '<div class="pb-frame-wrap"><img id="pbBridgeFrameImg" hidden alt="游戏画面预览"></div>',
+    '<p class="pb-meta" id="pbBridgeFrameMeta">尚未开始。</p>',
+    '<div class="pb-two-col">',
+    '<div class="pb-field"><label>刷新间隔（毫秒）</label><input id="pbBridgeFrameInterval" type="number" min="100" max="5000" step="50" value="500"></div>',
+    '<div class="pb-field"><label>画面缩放（0.25~1）</label><input id="pbBridgeFrameScale" type="number" min="0.25" max="1" step="0.05" value="0.5"></div>',
+    '<div class="pb-field"><label>JPEG 质量（0.3~0.95）</label><input id="pbBridgeFrameQuality" type="number" min="0.3" max="0.95" step="0.05" value="0.7"></div>',
+    '</div><div class="pb-end"><button class="pb-chip" id="pbBridgeFrameStop" type="button">停止</button><button class="pb-chip primary" id="pbBridgeFrameStart" type="button">开始预览</button></div></div>',
     '<div class="pb-card"><h3>插件连接配置</h3><div class="pb-two-col">',
     '<div class="pb-field"><label>桥接地址</label><input id="pbBridgeBaseUrl" placeholder="http://127.0.0.1:25580" spellcheck="false"></div>',
     '<div class="pb-field"><label>请求超时（毫秒）</label><input id="pbBridgeTimeout" type="number" min="500" max="120000" step="500" value="5000"></div>',
@@ -1154,7 +1364,15 @@ function buildPanel() {
     pbBridgeReplyPrefixOverride: page.querySelector('#pbBridgeReplyPrefixOverride'),
     pbBridgeChatRefresh: page.querySelector('#pbBridgeChatRefresh'),
     pbBridgeChatClear: page.querySelector('#pbBridgeChatClear'),
-    pbBridgeReplySend: page.querySelector('#pbBridgeReplySend')
+    pbBridgeReplySend: page.querySelector('#pbBridgeReplySend'),
+    pbBridgeFramePill: page.querySelector('#pbBridgeFramePill'),
+    pbBridgeFrameImg: page.querySelector('#pbBridgeFrameImg'),
+    pbBridgeFrameMeta: page.querySelector('#pbBridgeFrameMeta'),
+    pbBridgeFrameInterval: page.querySelector('#pbBridgeFrameInterval'),
+    pbBridgeFrameScale: page.querySelector('#pbBridgeFrameScale'),
+    pbBridgeFrameQuality: page.querySelector('#pbBridgeFrameQuality'),
+    pbBridgeFrameStart: page.querySelector('#pbBridgeFrameStart'),
+    pbBridgeFrameStop: page.querySelector('#pbBridgeFrameStop')
   };
 
   panelEls.pbBridgeRefresh.addEventListener('click', refreshPanel);
@@ -1167,6 +1385,8 @@ function buildPanel() {
   panelEls.pbBridgeChatClear.addEventListener('click', clearChatMessages);
   panelEls.pbBridgeReplySend.addEventListener('click', sendChatReply);
   panelEls.pbBridgeFlushPending.addEventListener('click', () => flushPendingMessages('panel'));
+  panelEls.pbBridgeFrameStart.addEventListener('click', startFramePoll);
+  panelEls.pbBridgeFrameStop.addEventListener('click', () => { stopFramePoll(); disconnectWs(); });
 
   document.addEventListener('keydown', onPanelShortcut);
 

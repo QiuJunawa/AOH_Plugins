@@ -89,8 +89,8 @@
     {
       "id": "mcbridge",
       "name": "MC Bridge 桥接",
-      "version": "0.7.3",
-      "description": "通过本地 HTTP/JSON 调用 NeoForge Java 模组桥接：Bridge 连接面板、游戏状态、玩家、截图、动作、逐条/缓冲打包聊天历史捕获、独立的 Actionbar/标题/Toast/本地聊天界面快照、待打包查看与手动打包、带前缀 AI 回复、服务端绑定与局域网连接控制，以及本机文件与跨终端命令工具。",
+      "version": "0.7.4",
+      "description": "通过本地 HTTP/JSON 调用 NeoForge Java 模组桥接：Bridge 连接面板、游戏状态、玩家、截图、WebSocket 实时画面预览与单帧工具、动作、逐条/缓冲打包聊天历史捕获、独立的 Actionbar/标题/Toast/本地聊天界面快照、待打包查看与手动打包、带前缀 AI 回复、服务端绑定与局域网连接控制，以及本机文件与跨终端命令工具。",
       "author": "qiujunawa",
       "tags": [
         "minecraft",
@@ -111,6 +111,7 @@
         "mcbridge_overlay_state",
         "mcbridge_players",
         "mcbridge_screenshot",
+        "mcbridge_frame",
         "mcbridge_action",
         "mcbridge_config",
         "mcbridge_agent_status",
