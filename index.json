@@ -23,6 +23,17 @@
       "homepage": "https://github.com/qiujunawa/AOH_Plugins#demo-overlay"
     },
     {
+      "id": "ai-router",
+      "name": "AI 预设路由",
+      "version": "0.1.0",
+      "description": "按已保存的 AI 预设批量派发子任务；每个任务可选择不同模型，self/current/active 或省略时路由当前预设。",
+      "author": "qiujunawa",
+      "tags": ["router", "multi-model", "batch"],
+      "file": "ai-router.js",
+      "tools": ["router_list_profiles", "router_dispatch", "router_status"],
+      "homepage": "https://github.com/QiuJunawa/AOH_Plugins#ai-router"
+    },
+    {
       "id": "note",
       "name": "便签标签页",
       "version": "0.1.0",

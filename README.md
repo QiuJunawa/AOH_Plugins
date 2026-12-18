@@ -19,6 +19,20 @@ Agent-On-HTML（单文件 AI Agent）的第三方插件库。
 
 \*若想访问旧版插件开发文档，请见[develop.md](develop.md)
 
+## AI Router 路由说明
+
+`ai-router` 让 Agent 把批量子任务派发到已保存的 AI 预设；每条任务可独立选择目标模型，`preset=self/current/active` 或省略时路由当前预设。
+
+| 工具 | 作用 |
+|---|---|
+| `router_list_profiles` | 列出可用预设、当前激活项与配置完整度，不返回 API Key |
+| `router_dispatch` | 批量派发子任务到指定预设，并行返回各模型结论；支持共享背景与并发数 |
+| `router_status` | 查看最近一批任务的排队 / 运行中 / 完成 / 失败状态与耗时 |
+
+- 单批最多 8 个子任务，默认并发 4 路，整批超时 90 秒。
+- 子任务直接请求对应 OpenAI-compatible 端点，不修改当前对话的激活预设；工具结果不包含 API Key。
+- 适合多模型并行调研、多方案并行设计、分章节并行写作；返回的多份结论需要主 Agent 核对合并。
+
 ## mcbridge 桥接说明
 
 `mcbridge` 是 AOH JS 插件与 NeoForge Java 模组之间的本地桥接：插件只通过 `fetch` 访问模组内嵌 HTTP/JSON 服务，不修改宿主页面，也不直接操作游戏内存。模组源码仓库：[`QiuJunawa/mcbridge-neoforge`](https://github.com/QiuJunawa/mcbridge-neoforge)。
