@@ -843,6 +843,13 @@ function renderChatMessages(data) {
 }
 
 async function refreshChatPanel() {
+  if (wsState.connected) {
+    try {
+      const bundle = await wsRequest('chat_refresh', {});
+      applyChatBundle(bundle);
+      return;
+    } catch (e) { /* WS 请求失败时回退 HTTP */ }
+  }
   try {
     const config = await bridgeFetch('GET', '/chat/config');
     fillChatConfig(config);
@@ -892,9 +899,14 @@ async function saveChatConfig() {
     chatBatchPendingLimit: pendingLimit
   };
   try {
-    const saved = await bridgeFetch('POST', '/chat/config', body);
-    bridgeCfg.chat = Object.assign(defaultChatConfig(), saved);
-    await refreshChatPanel();
+    if (wsState.connected) {
+      const bundle = await wsRequest('chat_config', body);
+      applyChatBundle(bundle);
+    } else {
+      const saved = await bridgeFetch('POST', '/chat/config', body);
+      bridgeCfg.chat = Object.assign(defaultChatConfig(), saved);
+      await refreshChatPanel();
+    }
     panelToast('聊天行为已保存', 'ok');
   } catch (e) {
     panelError(e);
@@ -916,9 +928,14 @@ async function sendChatReply() {
   if (prefixInput && prefixInput.value.trim()) body.prefix = prefixInput.value.trim();
   if (styleSelect && styleSelect.value) body.style = styleSelect.value;
   try {
-    await bridgeFetch('POST', '/chat/reply', body);
+    if (wsState.connected) {
+      const data = await wsRequest('chat_reply', body);
+      if (data && data.chat) applyChatBundle(data.chat);
+    } else {
+      await bridgeFetch('POST', '/chat/reply', body);
+      await refreshChatPanel();
+    }
     if (messageInput) messageInput.value = '';
-    await refreshChatPanel();
     panelToast('AI 回复已发送', 'ok');
   } catch (e) {
     panelError(e);
@@ -927,8 +944,13 @@ async function sendChatReply() {
 
 async function clearChatMessages() {
   try {
-    await bridgeFetch('POST', '/chat/clear', {});
-    await refreshChatPanel();
+    if (wsState.connected) {
+      const bundle = await wsRequest('chat_clear', {});
+      applyChatBundle(bundle);
+    } else {
+      await bridgeFetch('POST', '/chat/clear', {});
+      await refreshChatPanel();
+    }
     panelToast('聊天历史已清空', 'ok');
   } catch (e) {
     panelError(e);
@@ -937,8 +959,15 @@ async function clearChatMessages() {
 
 async function flushPendingMessages(reason) {
   try {
-    const result = await bridgeFetch('POST', '/chat/flush', { reason: reason || 'panel' });
-    await refreshChatPanel();
+    let result;
+    if (wsState.connected) {
+      const data = await wsRequest('chat_flush', { reason: reason || 'panel' });
+      result = (data && data.flush) || {};
+      if (data && data.chat) applyChatBundle(data.chat);
+    } else {
+      result = await bridgeFetch('POST', '/chat/flush', { reason: reason || 'panel' });
+      await refreshChatPanel();
+    }
     panelToast(result.messageCount
       ? `已打包 ${result.messageCount} 条消息（${result.batchId || '批量'}）`
       : '当前没有待打包消息', 'ok');
@@ -956,33 +985,155 @@ const wsState = {
   connected: false,
   reconnectTimer: null,
   delay: 500,
-  manualStop: false
+  manualStop: false,
+  nextId: 1,
+  pending: new Map(),
+  resolving: false,
+  port: null,
+  portBase: '',
+  portAt: 0
 };
 
-function wsEndpoint() {
+function panelIsEditing() {
+  const page = panelEl(PANEL_PAGE);
+  const el = document.activeElement;
+  return !!(page && el && page.contains(el) && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName));
+}
+
+function updateLivePill(live) {
+  const pill = panelEl('pbBridgeLivePill');
+  if (!pill) return;
+  pill.textContent = live ? 'WS 实时推送' : 'WS 未连接';
+  pill.className = 'pb-pill ' + (live ? 'ok' : 'warn');
+}
+
+function failPendingWs(reason) {
+  for (const [, p] of wsState.pending) {
+    clearTimeout(p.timer);
+    try { p.reject(new Error(reason)); } catch (e) { /* ignore */ }
+  }
+  wsState.pending.clear();
+}
+
+function wsRequest(action, args) {
+  return new Promise((resolve, reject) => {
+    if (!wsState.connected || !wsState.socket || wsState.socket.readyState !== WebSocket.OPEN) {
+      reject(new Error('WebSocket 未连接'));
+      return;
+    }
+    const id = wsState.nextId++;
+    const timer = setTimeout(() => {
+      wsState.pending.delete(id);
+      reject(new Error('WebSocket 请求超时'));
+    }, 5000);
+    wsState.pending.set(id, { resolve, reject, timer });
+    try {
+      wsState.socket.send(JSON.stringify({ type: 'request', id: id, action: action, args: args || {} }));
+    } catch (e) {
+      clearTimeout(timer);
+      wsState.pending.delete(id);
+      reject(e);
+    }
+  });
+}
+
+function sendWsFrameSubscription(on) {
+  if (!wsState.connected || !wsState.socket || wsState.socket.readyState !== WebSocket.OPEN) return;
+  try {
+    wsState.socket.send(JSON.stringify({ action: 'subscribe', args: { frames: !!on } }));
+  } catch (e) { /* socket closing */ }
+}
+
+function applyChatBundle(bundle) {
+  if (!bundle) return;
+  if (bundle.config && !panelIsEditing()) fillChatConfig(bundle.config);
+  if (Array.isArray(bundle.messages)) {
+    renderChatMessages({ messages: bundle.messages, latestId: bundle.latestId });
+  }
+  if (bundle.pending) renderPending(bundle.pending);
+}
+
+async function resolveWsPort() {
   const c = bridgeConfig();
-  let ws = c.baseUrl.replace(/^http/i, 'ws');
-  const sep = ws.includes('?') ? '&' : '?';
-  if (c.token) ws += sep + 'token=' + encodeURIComponent(c.token);
-  return ws + '/ws';
+  if (wsState.port && wsState.portBase === c.baseUrl && Date.now() - wsState.portAt < 15000) {
+    return wsState.port;
+  }
+  let httpPort = null;
+  try {
+    const u = new URL(c.baseUrl);
+    httpPort = parseInt(u.port || (u.protocol === 'https:' ? '443' : '80'), 10);
+  } catch (e) { /* fall through */ }
+  try {
+    const headers = {};
+    if (c.token) headers['Authorization'] = 'Bearer ' + c.token;
+    const res = await fetch(c.baseUrl.replace(/\/+$/, '') + '/health', { headers: headers });
+    if (res.ok) {
+      const info = await res.json();
+      if (info && info.wsPort > 0) {
+        wsState.port = info.wsPort;
+        wsState.portBase = c.baseUrl;
+        wsState.portAt = Date.now();
+        return wsState.port;
+      }
+    }
+  } catch (e) { /* fall back to derived port */ }
+  return (httpPort && httpPort < 65535) ? httpPort + 1 : null;
+}
+
+function wsEndpoint(port) {
+  const c = bridgeConfig();
+  try {
+    const u = new URL(c.baseUrl);
+    u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+    if (port) u.port = String(port);
+    u.pathname = '/ws';
+    u.search = '';
+    if (c.token) u.search = '?token=' + encodeURIComponent(c.token);
+    return u.toString();
+  } catch (e) {
+    let ws = c.baseUrl.replace(/^http/i, 'ws');
+    const sep = ws.includes('?') ? '&' : '?';
+    if (c.token) ws += sep + 'token=' + encodeURIComponent(c.token);
+    return ws + '/ws';
+  }
 }
 
 function connectWs() {
   if (wsState.socket && (wsState.socket.readyState === WebSocket.OPEN || wsState.socket.readyState === WebSocket.CONNECTING)) {
     return;
   }
-  wsState.manualStop = false;
-  let socket;
-  try {
-    socket = new WebSocket(wsEndpoint());
-  } catch (e) {
-    scheduleReconnect();
+  if (wsState.resolving) {
     return;
   }
+  wsState.manualStop = false;
+  wsState.resolving = true;
+  resolveWsPort().then((port) => {
+    wsState.resolving = false;
+    if (wsState.manualStop) return;
+    if (wsState.socket && (wsState.socket.readyState === WebSocket.OPEN || wsState.socket.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    let socket;
+    try {
+      socket = new WebSocket(wsEndpoint(port));
+    } catch (e) {
+      scheduleReconnect();
+      return;
+    }
+    bindWsSocket(socket);
+  }).catch(() => {
+    wsState.resolving = false;
+    if (!wsState.manualStop) scheduleReconnect();
+  });
+}
+
+function bindWsSocket(socket) {
   wsState.socket = socket;
   socket.onopen = () => {
     wsState.connected = true;
     wsState.delay = 500;
+    updateLivePill(true);
+    sendWsFrameSubscription(remoteState.timer != null);
     const pill = panelEl('pbBridgeFramePill');
     if (pill) {
       pill.textContent = '实时连接';
@@ -1005,6 +1156,17 @@ function connectWs() {
         img.hidden = false;
       }
       if (meta) meta.textContent = `实时帧 #${msg.seq} · ${new Date().toLocaleTimeString()}`;
+    } else if (msg.type === 'chat') {
+      applyChatBundle(msg);
+    } else if (msg.type === 'connection') {
+      if (msg.snapshot && !panelIsEditing()) renderConnection(msg.snapshot);
+    } else if (msg.type === 'response') {
+      const pending = wsState.pending.get(msg.id);
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      wsState.pending.delete(msg.id);
+      if (msg.ok) pending.resolve(msg.data);
+      else pending.reject(new Error(msg.error || 'WebSocket 操作失败'));
     } else if (msg.type === 'error') {
       const meta = panelEl('pbBridgeFrameMeta');
       if (meta) meta.textContent = '远端错误：' + (msg.message || '未知');
@@ -1013,6 +1175,8 @@ function connectWs() {
   socket.onclose = () => {
     wsState.connected = false;
     wsState.socket = null;
+    updateLivePill(false);
+    failPendingWs('WebSocket 已断开');
     if (!wsState.manualStop) scheduleReconnect();
   };
   socket.onerror = () => {
@@ -1030,6 +1194,10 @@ function scheduleReconnect() {
 
 function disconnectWs() {
   wsState.manualStop = true;
+  wsState.resolving = false;
+  wsState.port = null;
+  wsState.portBase = '';
+  wsState.portAt = 0;
   if (wsState.reconnectTimer) {
     clearTimeout(wsState.reconnectTimer);
     wsState.reconnectTimer = null;
@@ -1037,6 +1205,8 @@ function disconnectWs() {
   const socket = wsState.socket;
   wsState.socket = null;
   wsState.connected = false;
+  failPendingWs('WebSocket 已断开');
+  updateLivePill(false);
   if (socket) {
     try { socket.close(); } catch (e) { /* already closed */ }
   }
@@ -1082,6 +1252,7 @@ async function pollFrame() {
 function startFramePoll() {
   stopFramePoll();
   connectWs();
+  sendWsFrameSubscription(true);
   pollFrame();
   const interval = Math.max(100, Math.min(5000, Number(panelEl('pbBridgeFrameInterval') ? panelEl('pbBridgeFrameInterval').value : 500)));
   remoteState.timer = setInterval(pollFrame, interval);
@@ -1095,6 +1266,16 @@ function startFramePoll() {
 async function refreshPanel() {
   await loadStoredConfig();
   fillPluginForm();
+  if (!wsState.connected) connectWs();
+  if (wsState.connected) {
+    try {
+      const data = await wsRequest('refresh', {});
+      if (data && data.connection) renderConnection(data.connection);
+      if (data && data.chat) applyChatBundle(data.chat);
+      panelToast('Bridge 状态已刷新（WS）', 'ok');
+      return;
+    } catch (e) { /* WS 请求失败时回退 HTTP */ }
+  }
   try {
     const snapshot = await bridgeFetch('GET', '/bridge/connection');
     renderConnection(snapshot);
@@ -1108,6 +1289,13 @@ async function refreshPanel() {
 
 async function testConnection() {
   try {
+    if (wsState.connected) {
+      const data = await wsRequest('refresh', {});
+      if (data && data.connection) renderConnection(data.connection);
+      if (data && data.chat) applyChatBundle(data.chat);
+      panelToast('连接成功：WS 实时通道在线', 'ok');
+      return;
+    }
     const health = await bridgeFetch('GET', '/health');
     await refreshPanel();
     panelToast('连接成功：' + (health.status || 'up'), 'ok');
@@ -1124,6 +1312,7 @@ async function savePluginConfig() {
   if (timeout) bridgeCfg.timeoutMs = clampTimeout(timeout.value);
   if (token) bridgeCfg.token = token.value.trim();
   await persistConfig();
+  disconnectWs();
   await refreshPanel();
   panelToast('插件连接配置已保存', 'ok');
 }
@@ -1133,6 +1322,7 @@ async function resetLocal() {
   bridgeCfg.token = '';
   bridgeCfg.timeoutMs = DEFAULTS.timeoutMs;
   await persistConfig();
+  disconnectWs();
   fillPluginForm();
   panelToast('已重置为本机回环地址', 'ok');
 }
@@ -1248,7 +1438,7 @@ function buildPanel() {
   page.hidden = true;
   page.innerHTML = [
     '<header class="page-head"><div><h2>Bridge 连接</h2><p>查看 MC 模组桥接状态，配置本机/局域网地址、Token 与服务端绑定。</p></div>',
-    '<button class="pb-chip" id="pbBridgeRefresh" type="button">刷新</button></header>',
+    '<span class="pb-pill" id="pbBridgeLivePill">WS 未连接</span><button class="pb-chip" id="pbBridgeRefresh" type="button">刷新</button></header>',
     '<div class="pb-body">',
     '<div class="pb-grid">',
     '<div class="pb-card"><h3>连接状态 <span class="pb-pill" id="pbBridgeStatusPill">未检测</span></h3>',
@@ -1320,6 +1510,7 @@ function buildPanel() {
   if (railTop) railTop.appendChild(navBtn);
 
   panelEls = {
+    pbBridgeLivePill: page.querySelector('#pbBridgeLivePill'),
     pbBridgeRefresh: page.querySelector('#pbBridgeRefresh'),
     pbBridgeStatusPill: page.querySelector('#pbBridgeStatusPill'),
     pbBridgeStatusText: page.querySelector('#pbBridgeStatusText'),
@@ -1386,7 +1577,7 @@ function buildPanel() {
   panelEls.pbBridgeReplySend.addEventListener('click', sendChatReply);
   panelEls.pbBridgeFlushPending.addEventListener('click', () => flushPendingMessages('panel'));
   panelEls.pbBridgeFrameStart.addEventListener('click', startFramePoll);
-  panelEls.pbBridgeFrameStop.addEventListener('click', () => { stopFramePoll(); disconnectWs(); });
+  panelEls.pbBridgeFrameStop.addEventListener('click', () => { stopFramePoll(); sendWsFrameSubscription(false); });
 
   document.addEventListener('keydown', onPanelShortcut);
 
