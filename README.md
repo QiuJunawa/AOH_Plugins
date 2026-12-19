@@ -33,6 +33,20 @@ Agent-On-HTML（单文件 AI Agent）的第三方插件库。
 - 子任务直接请求对应 OpenAI-compatible 端点，不修改当前对话的激活预设；工具结果不包含 API Key。
 - 适合多模型并行调研、多方案并行设计、分章节并行写作；返回的多份结论需要主 Agent 核对合并。
 
+## PTD 模式（先规划，后执行）
+
+`ptd-mode` 不接管工具调用，整体流程与原版一致，只在宿主原有流程上加三段：
+
+- 在第一条系统提示词后追加一条 PTD 约定：先给出计划，再立即执行。
+- 在「设置 → PTD 模式」里分别选择「规划模型」和「执行模型」（选项来自已保存的 AI 预设）。规划阶段使用规划模型，规划产出后自动切到执行模型；只覆盖单次请求，不修改当前激活预设，也不影响并发的其它对话。
+- 关闭 PTD 后，正在运行的对话继续按 PTD 跑完；直到该对话的下一条消息发出前，才通知模型「此前的约定作废，请按正常流程运行」，之后恢复普通流程。
+
+| 工具 | 作用 |
+|---|---|
+| `ptd_status` | 查看 PTD 开关、规划/执行模型配置和各对话当前状态 |
+
+需要宿主支持 `beforeSend` 钩子、`beforeRequest` 的 `topSystem` 注入和 `profile` 单次请求模型覆盖（Agent-On-HTML v2 已提供）。
+
 ## mcbridge 桥接说明
 
 `mcbridge` 是 AOH JS 插件与 NeoForge Java 模组之间的本地桥接：插件只通过 `fetch` 访问模组内嵌 HTTP/JSON 服务，不修改宿主页面，也不直接操作游戏内存。模组源码仓库：[`QiuJunawa/mcbridge-neoforge`](https://github.com/QiuJunawa/mcbridge-neoforge)。

@@ -6,9 +6,14 @@
       "version": "0.1.0",
       "description": "最小插件示例：注册一个打招呼工具，演示 defineTool / onUnload 的用法。",
       "author": "qiujunawa",
-      "tags": ["demo", "入门"],
+      "tags": [
+        "demo",
+        "入门"
+      ],
       "file": "hello.js",
-      "tools": ["hello_greet"],
+      "tools": [
+        "hello_greet"
+      ],
       "homepage": "https://github.com/qiujunawa/AOH_Plugins#hello"
     },
     {
@@ -17,9 +22,16 @@
       "version": "0.1.0",
       "description": "在页面上画横幅 / 右下角标 / 水印，不拦截鼠标操作。",
       "author": "qiujunawa",
-      "tags": ["ui", "demo"],
+      "tags": [
+        "ui",
+        "demo"
+      ],
       "file": "demo-overlay.js",
-      "tools": ["overlay_show", "overlay_hide", "overlay_status"],
+      "tools": [
+        "overlay_show",
+        "overlay_hide",
+        "overlay_status"
+      ],
       "homepage": "https://github.com/qiujunawa/AOH_Plugins#demo-overlay"
     },
     {
@@ -28,9 +40,17 @@
       "version": "0.1.0",
       "description": "按已保存的 AI 预设批量派发子任务；每个任务可选择不同模型，self/current/active 或省略时路由当前预设。",
       "author": "qiujunawa",
-      "tags": ["router", "multi-model", "batch"],
+      "tags": [
+        "router",
+        "multi-model",
+        "batch"
+      ],
       "file": "ai-router.js",
-      "tools": ["router_list_profiles", "router_dispatch", "router_status"],
+      "tools": [
+        "router_list_profiles",
+        "router_dispatch",
+        "router_status"
+      ],
       "homepage": "https://github.com/QiuJunawa/AOH_Plugins#ai-router"
     },
     {
@@ -39,9 +59,15 @@
       "version": "0.1.0",
       "description": "在左侧导航栏注入一个「便签」标签页，内容存在 localStorage，AI 可通过工具读写。",
       "author": "qiujunawa",
-      "tags": ["ui", "note"],
+      "tags": [
+        "ui",
+        "note"
+      ],
       "file": "note.js",
-      "tools": ["tab_open", "tab_note"],
+      "tools": [
+        "tab_open",
+        "tab_note"
+      ],
       "homepage": "https://github.com/qiujunawa/AOH_Plugins#note"
     },
     {
@@ -50,9 +76,14 @@
       "version": "0.0.1",
       "description": "增加几个新工具用于运行Claw",
       "author": "qiujunawa",
-      "tags": ["claw"],
+      "tags": [
+        "claw"
+      ],
       "file": "claw-mode.js",
-      "tools": ["claw_status", "claw_dispatch"],
+      "tools": [
+        "claw_status",
+        "claw_dispatch"
+      ],
       "homepage": "https://github.com/qiujunawa/AOH_Plugins#claw-mode"
     },
     {
@@ -61,10 +92,64 @@
       "version": "0.7.3",
       "description": "通过本地 HTTP/JSON 调用 NeoForge Java 模组桥接：Bridge 连接面板、游戏状态、玩家、截图、动作、逐条/缓冲打包聊天历史捕获、独立的 Actionbar/标题/Toast/本地聊天界面快照、待打包查看与手动打包、带前缀 AI 回复、服务端绑定与局域网连接控制，以及本机文件与跨终端命令工具。",
       "author": "qiujunawa",
-      "tags": ["minecraft", "neoforge", "bridge", "agent", "offline", "chat"],
+      "tags": [
+        "minecraft",
+        "neoforge",
+        "bridge",
+        "agent",
+        "offline",
+        "chat"
+      ],
       "file": "mcbridge.js",
-      "tools": ["mcbridge_open_panel", "mcbridge_health", "mcbridge_info", "mcbridge_connection", "mcbridge_apply_connection", "mcbridge_state", "mcbridge_overlay_state", "mcbridge_players", "mcbridge_screenshot", "mcbridge_action", "mcbridge_config", "mcbridge_agent_status", "mcbridge_sync_credential", "mcbridge_chat_messages", "mcbridge_chat_pending", "mcbridge_chat_flush", "mcbridge_chat_config", "mcbridge_chat_reply", "mcbridge_host_list_files", "mcbridge_host_read_file", "mcbridge_host_write_file", "mcbridge_host_append_file", "mcbridge_host_edit_file", "mcbridge_host_create_dir", "mcbridge_host_move_path", "mcbridge_host_delete_path", "mcbridge_host_search_files", "mcbridge_host_run_cmd"],
+      "tools": [
+        "mcbridge_open_panel",
+        "mcbridge_health",
+        "mcbridge_info",
+        "mcbridge_connection",
+        "mcbridge_apply_connection",
+        "mcbridge_state",
+        "mcbridge_overlay_state",
+        "mcbridge_players",
+        "mcbridge_screenshot",
+        "mcbridge_action",
+        "mcbridge_config",
+        "mcbridge_agent_status",
+        "mcbridge_sync_credential",
+        "mcbridge_chat_messages",
+        "mcbridge_chat_pending",
+        "mcbridge_chat_flush",
+        "mcbridge_chat_config",
+        "mcbridge_chat_reply",
+        "mcbridge_host_list_files",
+        "mcbridge_host_read_file",
+        "mcbridge_host_write_file",
+        "mcbridge_host_append_file",
+        "mcbridge_host_edit_file",
+        "mcbridge_host_create_dir",
+        "mcbridge_host_move_path",
+        "mcbridge_host_delete_path",
+        "mcbridge_host_search_files",
+        "mcbridge_host_run_cmd"
+      ],
       "homepage": "https://github.com/QiuJunawa/mcbridge-neoforge"
+    },
+    {
+      "id": "ptd-mode",
+      "name": "PTD 模式",
+      "version": "0.1.0",
+      "description": "先规划，后执行：在第一条系统提示词后追加 PTD 约定，可分别选择规划模型和执行模型并按阶段自动切换；关闭后当前对话继续跑完，下一条消息发出前通知模型约定作废、恢复正常流程。",
+      "author": "qiujunawa",
+      "tags": [
+        "mode",
+        "planner",
+        "multi-model",
+        "hook"
+      ],
+      "file": "ptd-mode.js",
+      "tools": [
+        "ptd_status"
+      ],
+      "homepage": "https://github.com/QiuJunawa/AOH_Plugins#ptd-mode"
     }
   ]
 }
